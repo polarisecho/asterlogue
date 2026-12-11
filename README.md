@@ -17,7 +17,7 @@ npm start
 
 Open [http://127.0.0.1:18901/](http://127.0.0.1:18901/) and enter your API URL and model ID in **Settings** (`设置`). The browser interface is currently in Chinese. The server creates a fresh database in `host/data/`. Use `npm start -- --summarize=off` to disable background summarization. Run `npm test` for local mock-based checks.
 
-No license has been selected for the project's own code. Bundled materials retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Asterlogue's own code is licensed under the [MIT License](LICENSE). Bundled libraries and datasets retain the licenses listed in [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ### Credit
 
@@ -33,7 +33,7 @@ Asterlogue（星轨）是一个本地 AI 对话与记忆档案。它保留原始
 
 使用 **Node.js 24**。进入 `host` 后运行 `npm start`，打开 [本地页面](http://127.0.0.1:18901/)，在「设置」里填入 OpenAI 兼容的 Chat Completions API 地址和模型 ID。首次运行会在 `host/data/` 创建空库。用 `npm start -- --summarize=off` 可以关闭后台整理，用 `npm test` 可以跑本地模拟测试。
 
-项目自身暂未选定许可证。随附组件各自的许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
+Asterlogue 自有代码采用 [MIT 许可证](LICENSE)。随附的第三方库和数据集各自适用[第三方声明](THIRD_PARTY_NOTICES.md)所列的许可。
 
 ### 署名
 
