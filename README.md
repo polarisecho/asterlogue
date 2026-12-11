@@ -19,6 +19,12 @@ Open [http://127.0.0.1:18901/](http://127.0.0.1:18901/) and enter your API URL a
 
 No license has been selected for the project's own code. Bundled materials retain their respective terms. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
+### Credit
+
+If your product uses Asterlogue, a credit on its **About** or **Details** page is appreciated.
+
+> Built with [Asterlogue by polarisecho](https://github.com/polarisecho/asterlogue).
+
 ## 中文
 
 Asterlogue（星轨）是一个本地 AI 对话与记忆档案。它保留原始对话，支持查询原文、摘要和主题，浏览标签，以及导入文本文件夹。原图独立保存，模型需要时可以复看。
@@ -28,3 +34,9 @@ Asterlogue（星轨）是一个本地 AI 对话与记忆档案。它保留原始
 使用 **Node.js 24**。进入 `host` 后运行 `npm start`，打开 [本地页面](http://127.0.0.1:18901/)，在「设置」里填入 OpenAI 兼容的 Chat Completions API 地址和模型 ID。首次运行会在 `host/data/` 创建空库。用 `npm start -- --summarize=off` 可以关闭后台整理，用 `npm test` 可以跑本地模拟测试。
 
 项目自身暂未选定许可证。随附组件各自的许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+### 署名
+
+如果你的产品使用了 Asterlogue，欢迎在「关于」或「详情」页注明来源。
+
+> 本项目使用了 [polarisecho 的 Asterlogue](https://github.com/polarisecho/asterlogue)。
