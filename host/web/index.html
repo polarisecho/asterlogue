@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Asterlogue</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="chat-page">
+<header class="app-header">
+  <button class="pane-toggle pane-toggle-left" type="button" data-pane="conversations" aria-controls="conversations" aria-expanded="true">
+    <span class="pane-icon" aria-hidden="true"></span>对话
+  </button>
+  <details id="chat-metrics" class="header-menu">
+    <summary id="metrics-title" class="pane-toggle">压缩</summary>
+    <div class="header-popover">
+      <button id="compact-next" type="button" class="pane-toggle" aria-pressed="false">下轮压缩</button>
+      <div id="metrics-caption">上下文与速度</div>
+      <div id="metrics-body">生成回复后显示本轮上下文和推理速度。</div>
+    </div>
+  </details>
+  <h1>Asterlogue</h1>
+  <details id="workspace-settings" class="header-menu">
+    <summary class="pane-toggle" title="压缩阈值、API 和系统提示词">设置</summary>
+    <form id="workspace-settings-form" class="header-popover settings-panel">
+      <fieldset>
+        <legend>压缩阈值</legend>
+        <label>压缩模式
+          <select name="mode">
+            <option value="dynamic">动态分层</option>
+            <option value="fixed">固定分层</option>
+            <option value="pressure">达到占用阈值才压缩</option>
+          </select>
+        </label>
+        <div class="settings-grid">
+          <label>切题 <input name="switchBelow" type="number" min="0" max="1" step="0.01" required></label>
+          <label>扩展同题 <input name="extendAbove" type="number" min="0" max="1" step="0.01" required></label>
+          <label>轮间触发（%） <input name="pressure" type="number" min="6" max="98" required></label>
+          <label>回落目标（%） <input name="target" type="number" min="5" max="97" required></label>
+          <label>输入占用上限（%） <input name="upper" type="number" min="7" max="99" required></label>
+        </div>
+        <small>接近上限时，大结果保留在搜索记录里，模型可缩小查询范围或结束本轮检索。</small>
+      </fieldset>
+      <fieldset>
+        <legend>API</legend>
+        <label>API 地址 <input name="baseUrl" type="url" required></label>
+        <label>模型 ID <input name="model" required></label>
+        <label>API Key <input name="apiKey" type="password" autocomplete="new-password"></label>
+        <label class="settings-checkbox"><input name="clearApiKey" type="checkbox"> 清除已保存的 Key</label>
+      </fieldset>
+      <label>AI 身份 <textarea name="identity" rows="2"></textarea></label>
+      <label>系统提示词（偏好） <textarea name="preferences" rows="4"></textarea></label>
+      <div class="settings-actions"><button class="pane-toggle" type="submit">保存设置</button><span id="workspace-settings-status" role="status"></span></div>
+    </form>
+  </details>
+  <span id="status" class="status">就绪</span>
+  <button class="pane-toggle pane-toggle-right" type="button" data-pane="side" aria-controls="side" aria-expanded="true">
+    检索<span class="pane-icon" aria-hidden="true"></span>
+  </button>
+</header>
+<main>
+  <nav id="conversations" aria-label="对话" tabindex="-1">
+    <div class="mobile-pane-head"><button type="button" data-close-pane="conversations">← 返回聊天</button></div>
+    <div class="conversation-heading">
+      <h2>对话</h2>
+      <div class="conversation-heading-actions">
+        <details id="import-menu">
+          <summary class="pane-toggle">添加</summary>
+          <div class="import-options">
+            <button id="import-text-folder" type="button">导入文本文件夹</button>
+            <button type="button" disabled>DeepSeek 对话</button>
+            <button type="button" disabled>GPT 对话</button>
+          </div>
+        </details>
+        <input id="folder-picker" type="file" webkitdirectory multiple hidden>
+        <button id="new-conversation" type="button">＋ 新建</button>
+      </div>
+    </div>
+    <div id="conversation-list">
+      <details id="imported-conversations" class="conversation-group" open>
+        <summary>导入</summary>
+        <div class="conversation-items" id="imported-conversation-list"></div>
+        <div id="imported-text-folders"></div>
+      </details>
+      <details id="local-conversations" class="conversation-group" open>
+        <summary>新建对话</summary>
+        <div class="conversation-items" id="local-conversation-list"></div>
+      </details>
+    </div>
+  </nav>
+  <div class="pane-divider" data-resize-pane="conversations" role="separator" aria-label="调整左栏宽度" aria-orientation="vertical" aria-controls="conversations" tabindex="0" hidden></div>
+  <section id="chat">
+    <div id="conversation-bar" hidden>
+      <h2 id="active-conversation-title"></h2>
+      <div class="conversation-actions">
+        <button id="conversation-metrics" type="button" title="查看上下文与速度详情" aria-controls="chat-metrics" aria-expanded="false">
+          <span id="conversation-tokens">Tok —</span><span id="conversation-speed">— tok/s</span>
+        </button>
+      </div>
+    </div>
+    <div id="messages"></div>
+    <form id="composer">
+      <textarea id="input" rows="3" placeholder="照常聊天；Enter 发送，Shift+Enter 换行"></textarea>
+      <div id="draft-images" hidden></div>
+      <div class="composer-toolbar">
+        <details id="attachment-menu">
+          <summary class="composer-icon" aria-label="添加图片" title="添加图片">＋</summary>
+          <div class="composer-tools-menu"><button id="composer-attachment" class="pane-toggle" type="button">添加图片并识图</button></div>
+        </details>
+        <input id="image-picker" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+        <details id="composer-tools">
+          <summary class="composer-icon" title="对话工具" aria-label="对话工具"><span class="hammer-icon" aria-hidden="true"></span></summary>
+          <div class="composer-tools-menu">
+            <label class="search-toggle" title="聊天时检索已归档的记忆"><input id="conversation-memory-search" type="checkbox" disabled> 搜索记忆</label>
+            <label class="search-toggle" title="这段对话加入记忆检索范围，新回合自动整理"><input id="conversation-searchable" type="checkbox" disabled> 参与记忆</label>
+          </div>
+        </details>
+        <button id="send" type="submit" disabled>发送</button>
+      </div>
+    </form>
+  </section>
+  <div class="pane-divider" data-resize-pane="side" role="separator" aria-label="调整右栏宽度" aria-orientation="vertical" aria-controls="side" tabindex="0" hidden></div>
+  <aside id="side" aria-label="档案检索和标签树" tabindex="-1">
+    <div class="mobile-pane-head"><button type="button" data-close-pane="side">← 返回聊天</button></div>
+    <div class="sidebar-views" role="group" aria-label="侧栏视图">
+      <button type="button" data-side-view="archive-view" aria-pressed="true">档案检索</button>
+      <button type="button" data-side-view="label-tree" aria-pressed="false">标签树</button>
+    </div>
+    <section id="archive-view" aria-label="档案检索">
+    <div id="search-layers" role="group" aria-label="搜索层">
+      <button type="button" data-layer="l0" aria-pressed="true">L0 原文</button>
+      <button type="button" data-layer="l1" aria-pressed="false">L1 摘要</button>
+      <button type="button" data-layer="l2" aria-pressed="false">L2 主题</button>
+    </div>
+    <div id="keyword-panel">
+      <div class="keyword-head">
+        <h3>关键词</h3>
+        <input id="keyword-filter" type="search" aria-label="筛选关键词" placeholder="筛选…">
+      </div>
+      <div id="keyword-list" aria-label="主题关键词"></div>
+    </div>
+    <form id="searchform">
+      <div class="search-keywords">
+        <input id="searchq" type="search" aria-label="关键词" placeholder="关键词、日期或 对话id=1">
+        <button type="submit">搜索</button>
+      </div>
+      <div class="search-dates">
+        <label>起始日期<input id="search-from" type="date"></label>
+        <label>结束日期<input id="search-to" type="date"></label>
+      </div>
+      <div class="search-dates search-scope">
+        <label>对话编号<select id="search-conversation"><option value="">全部对话</option></select></label>
+        <label>对方<input id="search-counterpart" type="text" list="search-counterparts" placeholder="例如 DeepSeek"></label>
+        <datalist id="search-counterparts"></datalist>
+      </div>
+      <label class="search-toggle"><input id="search-current" type="checkbox"> 只搜当前对话</label>
+    </form>
+    <div id="results"></div>
+    <button id="search-more" type="button" hidden>加载更多</button>
+    </section>
+    <section id="label-tree" aria-label="标签树" hidden>
+      <div class="sidebar-views" role="group" aria-label="标签分类">
+        <button type="button" data-tree-kind="classic" aria-pressed="true">通用分类</button>
+        <button type="button" data-tree-kind="personal" aria-pressed="false">个人词</button>
+      </div>
+      <div class="sidebar-views" role="group" aria-label="树的显示方式">
+        <button type="button" data-tree-mode="list" aria-pressed="true">列表</button>
+        <button type="button" data-tree-mode="diagram" aria-pressed="false">枝线</button>
+      </div>
+      <div class="tree-filters">
+        <label id="tree-used-filter" class="search-toggle"><input id="tree-used" type="checkbox"> 仅看已用</label>
+        <label class="search-toggle"><input id="tree-hide-single" type="checkbox"> 隐藏只出现一次的标签</label>
+      </div>
+      <div id="tree-nodes" aria-live="polite"></div>
+    </section>
+    <div id="detail" role="region" aria-label="档案详情" hidden>
+      <div class="detail-header"><h3>档案详情</h3><button id="detailclose" type="button">关闭</button></div>
+      <div id="detailmeta"></div>
+      <div id="detailterms" hidden></div>
+      <details id="detailrelations" hidden><summary>原话关系</summary><div id="relationresults"></div></details>
+      <pre id="detailbody"></pre>
+    </div>
+  </aside>
+</main>
+<dialog id="conversation-edit" aria-labelledby="conversation-edit-heading">
+  <form id="conversation-settings">
+    <div class="conversation-edit-header">
+      <h2 id="conversation-edit-heading">编辑对话</h2>
+      <button id="summarize-conversation" type="button" title="整理此对话的待处理回合，或重试失败回合">立刻整理</button>
+    </div>
+    <p id="conversation-edit-summary-status" role="status" hidden></p>
+    <label>标题 <input id="conversation-title" maxlength="80" required autofocus></label>
+    <label>对方 <input id="conversation-counterpart" maxlength="80"></label>
+    <p id="conversation-edit-error" role="alert" hidden></p>
+    <div class="conversation-edit-actions">
+      <button id="cancel-conversation-edit" type="button">取消</button>
+      <button id="save-conversation-identity" type="submit">保存</button>
+    </div>
+  </form>
+</dialog>
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/dompurify.min.js"></script>
+<script src="/tree-diagram.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

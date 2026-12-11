@@ -1,0 +1,13 @@
+host/data/
+node_modules/
+exports/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.files/
+*.zip
+*.log
+*.tmp
+.env
+.env.*
