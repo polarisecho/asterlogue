@@ -4,7 +4,13 @@
 
 A local AI chat and memory archive. Keep original conversations, look up earlier messages and summaries, and browse topics and tags. Text folders can be imported. Image originals are stored separately and can be reopened by the model when needed.
 
-**v0.0.1 · Experimental.** Live inference has only been tested with **Qwen4 35B**. Long chats, repeated retrieval, and background summarization may use a lot of tokens. The model and API server are installed separately.
+**v0.0.2 · Experimental.** Live inference has only been tested with **Qwen4 35B**. Long chats, repeated retrieval, and background summarization may use a lot of tokens. The model and API server are installed separately.
+
+### New in 0.0.2
+
+- Choose [MCP tools](docs/mcp.md) per conversation. Only connect trusted servers. Local commands run with your account permissions, and enabled tools can receive private data.
+- Set a turn limit and token budget for recent exchanges. The default dynamic mode keeps up to 10 complete exchanges within a 16,384-token history budget.
+- Inspect background work and review AI-managed preferences. You can edit or lock a preference and trace it to its source. Tag grouping and classification are experimental and can be wrong.
 
 ## Run locally
 
@@ -32,7 +38,15 @@ If your product uses Asterlogue, a credit on its **About** or **Details** page i
 
 Asterlogue（星轨）是一个本地 AI 对话与记忆档案。它保留原始对话，支持查询原文、摘要和主题，浏览标签，以及导入文本文件夹。原图独立保存，模型需要时可以复看。
 
-**v0.0.1 · 实验性功能。** 目前只用 **Qwen4 35B** 实测过推理。长对话、多轮检索和后台整理可能消耗较多 token。模型和 API 服务需自行准备。
+**v0.0.2 · 实验性功能。** 目前只用 **Qwen4 35B** 实测过推理。长对话、多轮检索和后台整理可能消耗较多 token。模型和 API 服务需自行准备。
+
+### 0.0.2 新功能
+
+- 按对话选择 [MCP 工具](docs/mcp.md)。请只连接可信服务。本地命令以当前账户权限运行，启用的工具可能接收私人资料。
+- 动态分层默认在 16,384 token 的历史预算内，最多保留最近 10 轮完整问答。可在设置中调整。
+- 「后台」显示摘要、标签整理进度和最近结果。「设置」中可以编辑、锁定 AI 可调整偏好并查看来源。标签归类和关联可能有误，请核对重要记录。
+
+### 本地运行
 
 使用 **Node.js 24**。进入 `host` 后先运行 `npm ci` 安装依赖，再运行 `npm start`，打开 [本地页面](http://127.0.0.1:18901/)，在「设置」里填入 OpenAI 兼容的 Chat Completions API 地址和模型 ID。首次运行会在 `host/data/` 创建空库。用 `npm start -- --summarize=off` 可以关闭后台整理，用 `npm test` 可以跑本地模拟测试。
 

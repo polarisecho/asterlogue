@@ -1,6 +1,6 @@
 {
   "name": "asterlogue",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,9 +9,10 @@
   "scripts": {
     "start": "node src/server.ts",
     "mock": "node mock/mock-openai.ts",
-    "test": "node test/document-brief.ts && node test/web-search.ts && node test/e2e.ts && node test/knowledge-map.ts"
+    "test": "node test/background.ts && node test/context-budget.ts && node test/preferences.ts && node test/term-names.ts && node test/mcp.ts && node test/document-brief.ts && node test/web-search.ts && node test/e2e.ts && node test/knowledge-map.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "cheerio": "1.2.0",
     "open-websearch": "2.2.0"
   }

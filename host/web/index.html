@@ -22,7 +22,7 @@
   </details>
   <h1>星轨 <span>AsterLogue</span></h1>
   <details id="workspace-settings" class="header-menu">
-    <summary class="pane-toggle" title="压缩阈值、API 和系统提示词">设置</summary>
+    <summary class="pane-toggle" title="压缩阈值、API、MCP 和系统提示词">设置</summary>
     <form id="workspace-settings-form" class="header-popover settings-panel">
       <fieldset>
         <legend>压缩阈值</legend>
@@ -34,13 +34,15 @@
           </select>
         </label>
         <div class="settings-grid">
+          <label>完整保留轮数<input name="rawRounds" type="number" min="1" max="100" required></label>
+          <label>历史预算（token）<input name="rawTokens" type="number" min="512" max="262144" required></label>
           <label>切题 <input name="switchBelow" type="number" min="0" max="1" step="0.01" required></label>
           <label>扩展同题 <input name="extendAbove" type="number" min="0" max="1" step="0.01" required></label>
           <label>轮间触发（%） <input name="pressure" type="number" min="6" max="98" required></label>
           <label>回落目标（%） <input name="target" type="number" min="5" max="97" required></label>
           <label>输入占用上限（%） <input name="upper" type="number" min="7" max="99" required></label>
         </div>
-        <small>接近上限时，大结果保留在搜索记录里，模型可缩小查询范围或结束本轮检索。</small>
+        <small>动态分层从最近一轮往前保留完整问答，遇到轮数或估算 token 上限即停止。剩余预算用于近期工具记录和更早的摘要。当前提问、系统说明和查档召回另计。</small>
       </fieldset>
       <fieldset>
         <legend>API</legend>
@@ -49,12 +51,28 @@
         <label>API Key <input name="apiKey" type="password" autocomplete="new-password"></label>
         <label class="settings-checkbox"><input name="clearApiKey" type="checkbox"> 清除已保存的 Key</label>
       </fieldset>
+      <fieldset><legend>MCP 服务</legend>
+        <div class="settings-actions"><button type="button" class="pane-toggle" id="manage-mcp">添加 / 管理 MCP</button><small id="mcp-count"></small></div>
+      </fieldset>
       <label>AI 身份 <textarea name="identity" rows="2"></textarea></label>
+      <button type="button" class="pane-toggle" id="manage-prefs">管理 AI 可调整偏好</button>
       <label>系统提示词（偏好） <textarea name="preferences" rows="4"></textarea></label>
       <div class="settings-actions"><button class="pane-toggle" type="submit">保存设置</button><span id="workspace-settings-status" role="status"></span></div>
     </form>
   </details>
-  <span id="status" class="status">就绪</span>
+  <details id="background-menu" class="header-menu">
+    <summary class="pane-toggle" title="查看后台整理进度">后台</summary>
+    <section class="header-popover" aria-label="后台整理">
+      <div class="bg-heading"><strong>后台整理</strong><span id="bg-state"></span></div>
+      <div id="bg-current"></div>
+      <div class="bg-heading"><strong>待处理</strong><span id="bg-count"></span></div>
+      <div id="bg-queue"></div>
+      <small id="bg-note"></small>
+      <div class="bg-heading"><strong>最近记录</strong><span>本次启动以来</span></div>
+      <div id="bg-recent"></div>
+    </section>
+  </details>
+  <span id="status" class="status" role="status">就绪</span>
   <button class="pane-toggle pane-toggle-right" type="button" data-pane="side" aria-controls="side" aria-expanded="true">
     检索<span class="pane-icon" aria-hidden="true"></span>
   </button>
@@ -68,11 +86,13 @@
         <details id="import-menu">
           <summary class="pane-toggle">添加</summary>
           <div class="import-options">
+            <button id="import-misc" type="button">添加文件到杂项</button>
             <button id="import-text-folder" type="button">导入文本文件夹</button>
             <button type="button" disabled>DeepSeek 对话</button>
             <button type="button" disabled>GPT 对话</button>
           </div>
         </details>
+        <input id="misc-picker" type="file" accept=".txt,.md,.markdown,.json,.jsonl,.csv,.tsv,.log,.yaml,.yml,.toml,.ini,.xml,.org,.rst" hidden>
         <input id="folder-picker" type="file" webkitdirectory multiple hidden>
         <button id="new-conversation" type="button">＋ 新建</button>
       </div>
@@ -81,6 +101,7 @@
       <details id="imported-conversations" class="conversation-group" open>
         <summary>导入</summary>
         <div class="conversation-items" id="imported-conversation-list"></div>
+        <div id="sea-library" hidden></div>
         <div id="imported-text-folders"></div>
       </details>
       <details id="local-conversations" class="conversation-group" open>
@@ -114,6 +135,8 @@
           <div class="composer-tools-menu">
             <label class="search-toggle" title="允许模型用百度、Bing、360 搜索和 CSDN 搜索公开资料并阅读网页"><input id="conversation-web-search" type="checkbox" disabled> 联网搜索</label>
             <label class="search-toggle" title="聊天时检索已归档的记忆"><input id="conversation-memory-search" type="checkbox" disabled> 搜索记忆</label>
+            <label class="search-toggle" title="在设置中管理偏好。独立于搜索记忆。关闭参与记忆时只读，关闭本项后不加载也不写入。"><input type="checkbox" id="conversation-prefs" disabled> AI 可调整偏好</label>
+            <div id="mcp-switches" hidden></div>
             <div class="memory-level">
               <label for="memory-strength">查档强度</label>
               <input type="range" id="memory-strength" min="0" max="3" step="1" value="1" disabled aria-describedby="memory-hint">
@@ -201,6 +224,41 @@
     </div>
   </aside>
 </main>
+<dialog id="misc-dialog" aria-labelledby="misc-title">
+  <form id="misc-form" class="settings-panel">
+    <strong id="misc-title">添加文件到杂项</strong>
+    <label>文件名（含扩展名）<input id="misc-name" required maxlength="240"></label>
+    <label>时间说明（可选）<input id="misc-time" maxlength="180" placeholder="如 2024 年暑假，另有少量秋季补写"></label>
+    <small>可写多个时间段或大致日期。保留原文件内容，同名文件不会覆盖。</small>
+    <div id="misc-status" role="status"></div>
+    <div class="settings-actions"><button type="button" class="pane-toggle" id="misc-cancel">取消</button><button type="submit" class="pane-toggle">添加</button></div>
+  </form>
+</dialog>
+<dialog id="mcp-dialog" aria-labelledby="mcp-heading">
+  <div class="settings-panel">
+    <div class="mcp-row"><strong id="mcp-heading">MCP 服务</strong><button type="button" id="mcp-close">关闭</button></div>
+    <div id="mcp-list"></div>
+    <fieldset id="mcp-fields">
+      <legend>添加服务</legend>
+      <label>连接方式<select id="mcp-kind"><option value="json">粘贴 JSON 配置</option><option value="http">Streamable HTTP</option><option value="stdio">本地命令 · stdio</option></select></label>
+      <label>名称<input id="mcp-name" maxlength="60" placeholder="使用 mcpServers 时可留空"></label>
+      <label id="mcp-json-box">配置 JSON<textarea id="mcp-json" rows="5" spellcheck="false" autocomplete="off" placeholder='{"mcpServers":{"示例":{"url":"http://127.0.0.1:3001/mcp"}}}'></textarea></label>
+      <label id="mcp-url-box" hidden>地址<input id="mcp-url" placeholder="https://example.org/mcp"></label>
+      <label id="mcp-command-box" hidden>启动命令<input id="mcp-command" placeholder="例如 node 或可执行文件完整路径"></label>
+      <label id="mcp-args-box" hidden>参数（每行一个）<textarea id="mcp-args" rows="3" placeholder="例如服务脚本的完整路径"></textarea></label>
+      <label id="mcp-extra-box" hidden><span id="mcp-extra-label"></span><textarea id="mcp-extra" rows="2" spellcheck="false" autocomplete="off" placeholder="{}"></textarea></label>
+      <small>每次添加一个服务。测试会运行本机命令或连接指定地址，请仅使用可信来源。密钥随配置明文保存在本机。</small>
+      <button id="mcp-test" type="button">测试连接并获取工具</button>
+    </fieldset>
+    <fieldset id="mcp-choice" hidden>
+      <legend id="mcp-choice-title"></legend>
+      <small>只选信任的工具。开启服务后模型可自动调用，参数会发给服务，结果可能进入对话档案。</small>
+      <div id="mcp-tools"></div>
+      <div class="settings-actions"><button type="button" id="mcp-save">保存所选工具</button><button type="button" id="mcp-back">返回</button></div>
+    </fieldset>
+    <div id="mcp-status" role="status"></div>
+  </div>
+</dialog>
 <dialog id="conversation-edit" aria-labelledby="conversation-edit-heading">
   <form id="conversation-settings">
     <div class="conversation-edit-header">
@@ -217,6 +275,18 @@
       <button id="save-conversation-identity" type="submit">保存</button>
     </div>
   </form>
+</dialog>
+<dialog id="prefs-dialog" aria-labelledby="prefs-title">
+  <div class="pref-bar"><strong id="prefs-title">AI 可调整偏好</strong><button type="button" id="prefs-close">关闭</button></div>
+  <p>全局偏好用于开启此工具的对话。时间海偏好仅在同时启用时间海时加载。关闭参与记忆后只读。锁定可阻止 AI 修改。</p>
+  <form id="pref-form">
+    <textarea rows="3" maxlength="240" required placeholder="写一条希望长期遵守的规则…" aria-label="偏好内容"></textarea>
+    <div class="pref-bar"><select aria-label="适用范围"><option value="global">全局</option><option value="sea">时间海</option></select>
+    <button type="button" id="pref-cancel" hidden>取消编辑</button><button type="submit">添加偏好</button></div>
+  </form>
+  <div role="status" id="prefs-status"></div>
+  <div id="prefs-items"></div>
+  <details><summary>修改记录</summary><small>删除偏好后历史仍保留，仅供查看，不加载到模型。</small><div id="prefs-log"></div></details>
 </dialog>
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/dompurify.min.js"></script>

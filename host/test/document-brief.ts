@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
-import {importTextFolder,readTextFile,searchTextFiles} from '../src/archive-files.ts';
+import {addMiscFile,importTextFolder,readTextFile,searchTextFiles} from '../src/archive-files.ts';
 mkdirSync('data',{recursive:true});
 const root=mkdtempSync('data/brief-');
 try {
@@ -26,5 +26,18 @@ try {
     assert.ok(doc.brief.startsWith(expected),doc.brief);
     assert.equal(hits.find(x=>x.path===doc.path)?.brief,doc.brief);
   }
+  const misc=new FormData();
+  misc.append('file',new File(['# 示例笔记正文'],'test.md.txt'));
+  misc.append('name','示例笔记.md');
+  misc.append('time','约 3 月中旬，另有部分在 5 月');
+  const {path}=await addMiscFile(root,misc);
+  const saved=readTextFile(root,path);
+  assert.equal(saved.content,'# 示例笔记正文');
+  assert.equal(saved.at,null);
+  assert.match(saved.brief,/约 3 月中旬.*5 月/);
+  assert.equal(searchTextFiles(root,'示例笔记',5).length,1);
+  await assert.rejects(addMiscFile(root,misc),/同名/);
+  misc.set('name','../test.md');
+  await assert.rejects(addMiscFile(root,misc));
   console.log('PASS imported dates, search, previews and originals');
 } finally { rmSync(root,{recursive:true}); }

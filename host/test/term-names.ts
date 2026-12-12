@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {addPersonalTerm,resolvePersonalTerm} from '../src/db.ts';
+import {ensurePersonalGlossary,mergeTerms,renamePersonalTerm} from '../src/personal-glossary.ts';
+
+const d=new DatabaseSync(':memory:');
+d.exec("CREATE TABLE personal_terms(id TEXT PRIMARY KEY,name TEXT UNIQUE,aliases TEXT,usage TEXT,created_at INTEGER); CREATE TABLE classic_nodes(id TEXT,kind TEXT,path TEXT); CREATE TABLE topic_labels(topic_id TEXT,label_kind TEXT,label_id TEXT,weight INTEGER,src TEXT,at INTEGER,PRIMARY KEY(topic_id,label_kind,label_id,src));");
+ensurePersonalGlossary(d);
+const term=(name:string,sea=false)=>{
+  const {id}=addPersonalTerm(d,name);
+  if(sea)d.prepare("INSERT INTO personal_term_names VALUES(?,'sea')").run(id);
+  return id;
+};
+const get=(id:string)=>d.prepare('SELECT * FROM personal_terms WHERE id=?').get(id) as any;
+const local=term('星轨名称');
+const imported=term('早期别称',true);
+const group=term('来源分组',true);
+d.prepare('INSERT INTO personal_term_parents VALUES(?,?)').run(imported,group);
+assert.ok(mergeTerms(d,get(local),get(imported)));
+assert.equal(get(local).name,'星轨名称');
+assert.equal(resolvePersonalTerm(d,imported),local);
+assert.equal(resolvePersonalTerm(d,'早期别称'),local);
+assert.equal(d.prepare('SELECT * FROM personal_term_parents WHERE child_id=?').get(local),undefined);
+renamePersonalTerm(d,local,'新名字','星轨名称');
+assert.equal(resolvePersonalTerm(d,'星轨名称'),local);
+assert.throws(()=>renamePersonalTerm(d,local,'来源分组','新名字'));
+assert.throws(()=>renamePersonalTerm(d,local,'无效','旧版本'));
+assert.deepEqual(renamePersonalTerm(d,local,'星轨名称','新名字').aliases,['早期别称','新名字']);
+const local2=term('普通名称');
+assert.ok(mergeTerms(d,get(local),get(local2)));
+assert.equal(resolvePersonalTerm(d,'普通名称'),local);
+const user=term('另一主名');
+renamePersonalTerm(d,user,'指定主名','另一主名');
+assert.equal(mergeTerms(d,get(local),get(user)),false);
+d.close();
+console.log('PASS term rename, collision, aliases, redirect and merge precedence');

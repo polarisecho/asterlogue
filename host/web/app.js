@@ -292,7 +292,7 @@ function showMetrics(stats) {
       budget.forced ? '本轮手动压缩' : ({ dynamic: '动态分层', fixed: '固定分层', pressure: '按占用压缩' }[budget.mode] || '自动分层'),
       `首请求估算 ${number.format(budget.afterEstimate)} token`,
       budget.upper && `输入上限 ${budget.upper}%`,
-      `补回 ${budget.restored ?? 0} 轮`,
+      budget.rawRounds != null ? `原文 ${budget.rawRounds} 轮 · 历史 ${number.format(budget.historyTokens)} / ${number.format(budget.historyLimit)} token · 摘要 ${budget.summarized} 条` : `补回 ${budget.restored ?? 0} 轮`,
       budget.limitedResults && `${budget.limitedResults} 条搜索结果仅留在记录里`,
     ].filter(Boolean).join(' · ');
     body.append(details);
@@ -318,6 +318,63 @@ function showMetrics(stats) {
 const readOnly = document.body.hasAttribute('data-read-only');
 const contextMenu = $('#chat-metrics');
 const settingsMenu = $('#workspace-settings');
+const backgroundMenu = $('#background-menu');
+backgroundMenu.hidden = readOnly;
+let backgroundActive = false, backgroundTimer, backgroundBusy = false;
+function idleStatus() { return backgroundActive ? '整理中，可发送' : '就绪'; }
+function renderBackground(data) {
+  $('#bg-state').textContent = data.active ? idleStatus() : data.chats ? '前台优先' : '就绪';
+  $('#bg-count').textContent = '摘要 '+data.summaries+' · 个人标签 '+data.terms;
+  $('#bg-note').textContent = !data.automatic ? '自动整理已关闭' :
+    '含正在处理的条目。积满 '+data.batchSize+' 个标签后分批处理，每批单独保存。';
+  const queue=$('#bg-queue');
+  queue.replaceChildren();
+  for (const name of data.queue) {
+    const chip=document.createElement('span'); chip.textContent=name; queue.append(chip);
+  }
+  if(data.terms>data.queue.length) queue.append('等 '+data.terms+' 个');
+  if(!data.terms && !data.summaries) queue.textContent='暂无待处理任务';
+  for (const [id,items] of [['#bg-current',data.tasks],['#bg-recent',data.history]]) {
+    const box=$(id); box.replaceChildren();
+    if(!items.length) box.textContent=id==='#bg-current'?(data.active?'正在整理归档…':'当前没有运行中的任务'):'暂无记录';
+    for(const item of items) {
+      const card=document.createElement('article'), details=document.createElement('small');
+      const seconds=Math.max(0,Math.floor(((item.ended||data.now)-item.started)/1000));
+      const duration=seconds>=60?Math.floor(seconds/60)+' 分 '+seconds%60+' 秒':seconds+' 秒';
+      card.textContent=item.phase+' · '+duration;
+      details.textContent=[new Date(item.started).toLocaleTimeString('zh-CN',{hour12:false}),item.detail,item.result].filter(Boolean).join(' · ');
+      card.append(details);
+      if(item.names.length) card.append(item.names.join('、'));
+      box.append(card);
+    }
+  }
+}
+async function refreshBackground() {
+  if(readOnly || backgroundBusy) return;
+  clearTimeout(backgroundTimer);
+  if(document.hidden) return;
+  backgroundBusy=true;
+  try {
+    const full=backgroundMenu.open;
+    const data=await requestJSON('/api/background'+(full?'':'?brief=1'));
+    backgroundActive=data.active;
+    backgroundMenu.toggleAttribute('data-active',backgroundActive);
+    if(full) renderBackground(data);
+    if(!streaming && ['就绪','整理中，可发送'].includes(statusEl.textContent)) statusEl.textContent=idleStatus();
+  } catch {
+    $('#bg-state').textContent='连接失败';
+  } finally {
+    backgroundBusy=false;
+    backgroundTimer=setTimeout(refreshBackground,backgroundMenu.open || backgroundActive?1000:2500);
+  }
+}
+backgroundMenu.addEventListener('toggle',()=>{
+  if(!backgroundMenu.open) return;
+  settingsMenu.open=contextMenu.open=false;
+  void refreshBackground();
+});
+document.addEventListener('visibilitychange',refreshBackground);
+window.addEventListener('load',refreshBackground);
 const compactButton = $('#compact-next');
 const inlineMetrics = $('#conversation-metrics');
 const composerTools = $('#composer-tools');
@@ -482,6 +539,7 @@ function fillSettings(settings) {
 settingsMenu.addEventListener('toggle', async () => {
   const request = ++settingsRequest;
   if (!settingsMenu.open) return;
+  backgroundMenu.open=false;
   contextMenu.open = false;
   const save = settingsForm.querySelector('button[type="submit"]');
   save.disabled = true;
@@ -503,14 +561,14 @@ inlineMetrics.addEventListener('click', event => {
 });
 contextMenu.addEventListener('toggle', () => {
   inlineMetrics.setAttribute('aria-expanded', String(contextMenu.open));
-  if (contextMenu.open) settingsMenu.open = false;
+  if (contextMenu.open) settingsMenu.open = backgroundMenu.open = false;
 });
 document.addEventListener('click', event => {
-  for (const menu of [contextMenu, settingsMenu, composerTools])
+  for (const menu of [contextMenu, settingsMenu, backgroundMenu, composerTools])
     if (menu.open && !menu.contains(event.target)) menu.open = false;
 });
 document.addEventListener('keydown', event => {
-  const menu = [settingsMenu, contextMenu, composerTools].find(item => item.open);
+  const menu = [settingsMenu, contextMenu, backgroundMenu, composerTools].find(item => item.open);
   if (event.key !== 'Escape' || !menu) return;
   menu.open = false;
   menu.querySelector('summary').focus();
@@ -528,7 +586,7 @@ settingsForm.addEventListener('submit', async event => {
       body: JSON.stringify({
         baseUrl: data.get('baseUrl'), model: data.get('model'), apiKey: data.get('apiKey'),
         identity: data.get('identity'), preferences: data.get('preferences'), clearApiKey: data.has('clearApiKey'),
-        context: { mode: data.get('mode'), ...Object.fromEntries(['switchBelow', 'extendAbove', 'pressure', 'target', 'upper']
+        context: { mode: data.get('mode'), ...Object.fromEntries(['rawRounds', 'rawTokens', 'switchBelow', 'extendAbove', 'pressure', 'target', 'upper']
           .map(key => [key, Number(data.get(key))])) },
       }),
     });
@@ -555,10 +613,12 @@ function showConversationTitle(title) {
 async function showConversation(convo, focusId) {
   if (streaming || savingConversation) return;
   selected = convo;
+  renderMcpSwitches();
   showCompactSelection();
   loadingConversation = true;
   const address = new URL(location.href);
   address.searchParams.set('chat', convo.number);
+  address.searchParams.delete('source');
   history.replaceState(null, '', address);
   renderConversations();
   if (!focusId) {
@@ -575,6 +635,8 @@ async function showConversation(convo, focusId) {
   $('#conversation-bar').hidden = false;
   showConversationTitle(convo.title);
   $('#conversation-searchable').checked = !!convo.searchable;
+  $('#conversation-prefs').checked = !!convo.aiPreferences;
+  $('#conversation-prefs').disabled = readOnly;
   $('#conversation-memory-search').checked = !!convo.memorySearch;
   renderMemoryStrength(convo.memoryStrength);
   $('#conversation-web-search').checked = !!convo.webSearch;
@@ -622,7 +684,7 @@ async function showConversation(convo, focusId) {
     const lastMetrics = rows.findLast(row => row.role === 'assistant' && replayMeta(row).metrics);
     if (lastMetrics) showMetrics(replayMeta(lastMetrics).metrics);
     focusedMessage?.scrollIntoView({ block: 'nearest' });
-    statusEl.textContent = '就绪';
+    statusEl.textContent = idleStatus();
   } catch (error) {
     if (selected.id === convo.id) statusEl.textContent = '读取对话失败：' + error.message;
   } finally {
@@ -722,20 +784,94 @@ function replayMeta(row) {
   catch { return {} }
 }
 
+const seaToolLabels = {sea_search:'时间海检索',sea_read:'时间海原文',sea_tags:'时间海标签',sea_original:'时间海识图'};
+let seaPreviewQueue = Promise.resolve();
+
+function showSeaImage(src, title) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'sea-zoom';
+  const bar = document.createElement('div');
+  const close = document.createElement('button');
+  close.textContent = '关闭';
+  close.onclick = () => dialog.close();
+  bar.append(close, title + ' · 点击图片切换大小');
+  const img = new Image();
+  img.alt = title;
+  img.src = src;
+  img.onclick = () => img.classList.toggle('actual');
+  dialog.append(bar, img);
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.showModal();
+}
+
+function seaPreview(bubble, args, manual = false) {
+  if (!/^page:[a-f0-9]{20}$/i.test(args?.id)) return;
+  let strip = bubble.wrap.querySelector('.sea-previews');
+  if (!strip) {
+    strip = document.createElement('div');
+    strip.className = 'sea-previews';
+    bubble.toolLog.before(strip);
+  }
+  const region = Array.isArray(args.region) ? args.region : undefined;
+  const key = JSON.stringify([args.id,region]);
+  if ([...strip.children].some(el=>el.dataset.key===key)) return;
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.dataset.key = key;
+  const title = '时间海 · ' + (region ? '局部 ' + region.join(',') + '%' : '整页') + ' · ' + args.id.slice(-6);
+  card.title = args.id + (args.question ? '\n'+args.question : '');
+  card.textContent = manual ? '未调用识图 · 点击查看原图' : '加载原图…';
+  strip.append(card);
+  function load() {
+    card.disabled = true;
+    card.textContent = '加载原图…';
+    seaPreviewQueue = seaPreviewQueue.then(async () => {
+      if (!card.isConnected) return;
+      const source = seaSource || await mcpRequest('seaTree');
+      if (!source?.tools?.includes('sea_original')) throw Error();
+      const {jpeg} = await mcpRequest('seaBrowse',{id:source.server,tool:'sea_original',
+        args:{id:args.id,region,question:'用户查看扫描页预览'}});
+      if (!jpeg || !card.isConnected) throw Error();
+      const img = new Image();
+      img.alt = title;
+      img.src = 'data:image/jpeg;base64,' + jpeg;
+      card.replaceChildren(img, (manual ? '仅预览 · ' : '') + title);
+      card.onclick = () => showSeaImage(img.src,title);
+    }).catch(() => {
+      card.textContent = '原图不可用 · 点击重试';
+      card.onclick = load;
+    }).finally(() => { card.disabled = false; });
+  }
+  card.onclick = load;
+  if (manual) return;
+  if (!window.IntersectionObserver) return load();
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(e=>e.isIntersecting)) { observer.disconnect(); load(); }
+  }, {root:messagesEl,rootMargin:'160px'});
+  observer.observe(card);
+}
+
 function appendToolResult(bubble, name, args, preview, reused = false) {
   const det = document.createElement('details');
   det.className = 'tool';
   const sum = document.createElement('summary');
-  const labels = { search_history: '搜索 L0 原文', search_summaries: '搜索 L1 摘要', search_topics: '搜索 L2 主题',
+  const labels = { save_preference: '保存长期偏好', search_history: '搜索 L0 原文', search_summaries: '搜索 L1 摘要', search_topics: '搜索 L2 主题',
     find_chat_images: '查找图片附件', inspect_chat_image: '复看原图',
     web_search: '联网搜索', web_read: '阅读网页',
     read_message: '读取原话', read_summary: '展开摘要', read_topic: '展开主题' };
-  sum.textContent = `${labels[name] || name || '工具'}${reused ? '（复用）' : ''}${args ? ' ' + JSON.stringify(args) : ''}`;
+  const sea = /^mcp_[0-9a-f]{12}_(sea_\w+)$/.exec(name)?.[1];
+  if (sea === 'sea_original' && preview?.startsWith('{"source":"时间海扫描原图复核"')) {
+    let record;
+    try { record = JSON.parse(preview); } catch { /* Live previews may be shortened. */ }
+    seaPreview(bubble,record || args);
+  }
+  sum.textContent = `${labels[name] || seaToolLabels[sea] || name || '工具'}${reused ? '（复用）' : ''}${args ? ' ' + JSON.stringify(args) : ''}`;
   const pre = document.createElement('pre');
   pre.textContent = preview;
   det.append(sum, pre);
   bubble.toolLog.append(det);
-  bubble.toolLogTitle.textContent = `搜索记录 · ${bubble.toolLog.childElementCount - 1} 条`;
+  bubble.toolLogTitle.textContent = `工具记录 · ${bubble.toolLog.childElementCount - 1} 条`;
   bubble.toolLog.hidden = false;
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
@@ -780,6 +916,15 @@ function renderCitations(body) {
 /* Markdown 渲染：marked + DOMPurify（vendor 进 web/，免构建、免 npm）。库缺失时退化成
    纯文本转义 + 出处链接，不白屏。流式期间保持纯文本（半截 md 会闪），done 后才渲染。 */
 function renderBody(el, text) {
+  // A leaked XML call is plain text. Never execute its tool or send it to a model.
+  const leak = /<tool_call>\s*<function=mcp_[0-9a-f]{12}_sea_original>\s*<parameter=id>\s*(page:[0-9a-f]{20})\s*<\/parameter>\s*<parameter=question>\s*([^<>]+)<\/parameter>\s*<\/function>\s*<\/tool_call>\s*$/i.exec(text);
+  if (leak) {
+    const wrap = el.closest('.msg.assistant');
+    if (wrap) {
+      text = text.slice(0,leak.index);
+      seaPreview({wrap,toolLog:wrap.querySelector('.tool-log')},{id:leak[1],question:leak[2].trim()},true);
+    }
+  }
   el.classList.add('md'); /* 取消 pre-wrap，交给 md 的块级排版 */
   if (window.marked) {
     let html = '';
@@ -912,7 +1057,32 @@ async function openTopicDetail(id) {
     const label = l.label && l.label !== '正常引用' ? `【${l.label}】` : '';
     body += `\n\n[${label}${who} · ${fmtTime(l.at)}] ${l.text}`;
   }
-  $('#detailbody').textContent = body;
+  if(t.doc) body+='\n\n时间海 · '+(t.doc.folder||'未分组')+' · '+(t.doc.created_at?'文档创建于 '+t.doc.created_at.slice(0,10)+'，不代表事件日期':'创建时间未标注')+'\n原文摘录 · '+t.doc.quote;
+  const detail=$('#detailbody');
+  detail.textContent = body;
+  const jump=(label,action)=>{
+    const button=document.createElement('button');
+    button.className='tree-action';button.textContent=label;button.onclick=action;
+    detail.append(document.createElement('br'),button);
+  };
+  if(t.doc) jump('查看时间海原文', async()=>{
+    const source=seaSource||await mcpRequest('seaTree');
+    if(!source.tools?.includes('sea_read')){statusEl.textContent='时间海未启用原文读取';return;}
+    const pre=document.createElement('p');
+    detail.append(pre);
+    let offset=0;
+    try {
+      do {
+        const {data}=await mcpRequest('seaBrowse',{id:source.server,tool:'sea_read',args:{id:t.doc.id,offset}});
+        if(data.error)throw Error(data.error);
+        pre.append(data.text);
+        offset=data.next_offset;
+      } while(offset && pre.isConnected);
+    }catch{pre.append('读取失败，请重试');}
+  });
+  for(const x of t.related||[])jump((x.docId?'K20':'对话')+' · 共同提及「'+x.anchor+'」 · '+(x.title||x.name),()=>openTopicDetail(x.id));
+  if(t.nearby?.length)detail.append('\n\n同目录参考 · 仅按创建时间排序，不代表连续');
+  for(const x of t.nearby||[])jump((x.at?fmtTime(x.at):'时间未标注')+' · '+x.title,()=>openTopicDetail(x.id));
   const terms = $('#detailterms');
   terms.replaceChildren();
   terms.hidden = !t.personalTerms?.length;
@@ -953,7 +1123,9 @@ async function openTopicDetail(id) {
         save.disabled = false;
       }
     });
-    item.append(name, note, save, result);
+    item.append(name);
+    appendNameEditor(item,term,name);
+    item.append(note,save,result);
     terms.append(item);
   }
 }
@@ -961,7 +1133,7 @@ async function openTopicDetail(id) {
 /* [s:ID] 展开：摘要本体 + 它引的每条原文（说话人、时间、全文）。 */
 async function openSummaryDetail(id) {
   const res = await fetch('/api/summary/' + encodeURIComponent(id));
-  if (!res.ok) { statusEl.textContent = '找不到摘要 ' + id; return }
+  if (!res.ok) { showCitationNotice('摘要', id); $('#detail').scrollIntoView({block:'nearest'}); return }
   const s = await res.json();
   relationPanel.hidden = true;
   $('#detailterms').hidden = true;
@@ -1039,8 +1211,8 @@ async function send(text, regeneration, images = []) {
   try {
     res = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: conversation.id, text, compact, regenerateId: regeneration?.id, imageIds: images.map(image => image.id) }),
+      headers: { 'content-type': 'application/json', 'x-asterlogue-mcp': '1' },
+      body: JSON.stringify({ sessionId: conversation.id, mcpIds: enabledMcp(conversation.id), text, compact, regenerateId: regeneration?.id, imageIds: images.map(image => image.id) }),
     });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
     if (images === draftImages) { draftImages = []; paintDraftImages(); }
@@ -1073,12 +1245,14 @@ async function send(text, regeneration, images = []) {
           /* 用户气泡已在发送时本地渲染，这里不重复加 */
         } else if (ev.type === 'recall' && !regeneration) {
           statusEl.textContent = `思考中…（召回 ${ev.hits.length} 条）`;
+        } else if (ev.type === 'summary_retry') {
+          statusEl.textContent = '检测到模型只返回历史摘要，正在重试…';
         } else if (ev.type === 'metrics') {
           showMetrics(ev.stats);
         } else if (ev.type === 'context_limit') {
           statusEl.textContent = ev.canRespond === false
             ? `完整上一轮和本次输入超过 ${ev.upper}% 上限。可以提高上限、缩短输入或新开对话。`
-            : ev.finalizing ? '已接近占用上限，正在根据已有资料作答…' : '部分搜索结果超出本轮预算，已留在搜索记录里。';
+            : ev.finalizing ? '已接近占用上限，正在根据已有资料作答…' : '部分搜索结果超出本轮预算，已留在工具记录里。';
         } else if (ev.type === 'finalizing') {
           statusEl.textContent = '正在根据已找到的资料作答…';
         } else if (ev.type === 'delta') {
@@ -1112,13 +1286,15 @@ async function send(text, regeneration, images = []) {
               })
               .catch(() => renderBody(bubble.body, bubble.body.dataset.raw || ''));
           }
-          statusEl.textContent = '就绪';
+          statusEl.textContent = idleStatus();
+          setTimeout(refreshBackground,1000);
         } else if (ev.type === 'interrupted') {
           statusEl.textContent = regeneration ? '重新生成已打断，原回复已保留' : '已打断（半截回复按 interrupted 归档，不进召回）';
         } else if (ev.type === 'exhausted') {
           statusEl.textContent = `工具轮数用尽（${ev.rounds} 轮），未落正式回答`;
         } else if (ev.type === 'failed') {
-          if (ev.reason !== 'context_limit') statusEl.textContent = regeneration ? '重新生成失败，原回复已保留' : '上游失败，本轮未归档';
+          if (ev.reason === 'summary') statusEl.textContent='重试后仍只有历史摘要，未保存为回答';
+          else if (ev.reason !== 'context_limit') statusEl.textContent = regeneration ? '重新生成失败，原回复已保留' : '上游失败，本轮未归档';
         } else if (ev.type === 'error') {
           statusEl.textContent = '出错：' + ev.message;
         }
@@ -1291,6 +1467,122 @@ async function loadImportedFolders(openName) {
   }
 }
 
+const miscDialog=$('#misc-dialog'), miscPicker=$('#misc-picker');
+let miscUpload;
+$('#import-misc').onclick=()=>{
+  $('#import-menu').open=false;
+  miscPicker.click();
+};
+miscPicker.onchange=()=>{
+  miscUpload=miscPicker.files[0];
+  miscPicker.value='';
+  if(!miscUpload) return;
+  $('#misc-name').value=miscUpload.name.replace(/\.md\.txt$/i,'.md');
+  $('#misc-time').value='';
+  $('#misc-status').textContent='';
+  miscDialog.showModal();
+};
+$('#misc-cancel').onclick=()=>miscDialog.close();
+$('#misc-form').onsubmit=async event=>{
+  event.preventDefault();
+  const button=event.submitter || $('#misc-form button[type=submit]');
+  if(!miscUpload || button.disabled) return;
+  button.disabled=true;
+  try {
+    const form=new FormData();
+    form.append('file',miscUpload);
+    form.append('name',$('#misc-name').value.trim());
+    form.append('time',$('#misc-time').value.trim());
+    form.append('modified',String(miscUpload.lastModified));
+    const {path}=await uploadFiles('/api/text-file',form);
+    miscUpload=null;
+    miscDialog.close();
+    $('#imported-conversations').open=true;
+    await loadImportedFolders('杂项');
+    statusEl.textContent='已添加 '+path;
+  } catch(error) { $('#misc-status').textContent=error.message; }
+  finally { button.disabled=false; }
+};
+function renderSeaLibrary() {
+  const root=$('#sea-library');
+  root.replaceChildren();
+  root.hidden=!seaSource?.tools.includes('sea_search');
+  if(root.hidden)return;
+  const {branch,contents}=treeBranch('时间海');
+  const button=document.createElement('button');
+  button.className='tree-action import-file';
+  button.type='button';
+  button.textContent='K20 文档 · 摘要';
+  button.onclick=openK20;
+  contents.append(button);
+  root.append(branch);
+}
+function openK20(){
+  const source=seaSource;
+  const dialog=document.createElement('dialog');
+  dialog.className='sea-pages k20-list';
+  dialog.innerHTML='<header><button type="button" class="tree-action">关闭</button><strong>时间海 · K20 文档</strong><form><input type="search" placeholder="标题、标签、主题、摘要或原文" aria-label="检索 K20"><button class="tree-action">搜索</button></form></header><small>Qwen 根据文字整理，未读取图片。创建日期仅供参考，写作或事件日期可能不同。</small><div class="k20-results"></div><button type="button" class="tree-action k20-more">加载更多</button>';
+  document.body.append(dialog);
+  const more=dialog.querySelector('.k20-more'), results=dialog.querySelector('.k20-results');
+  dialog.querySelector('header button').onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  const call=async(tool,args)=>(await mcpRequest('seaBrowse',{id:source.server,tool,args})).data;
+  let offset=0,query='',revision=0;
+  const add=(parent,element,text)=>{
+    const node=document.createElement(element);
+    node.textContent=text; parent.append(node);return node;
+  };
+  async function load(){
+    const current=++revision;
+    more.hidden=false;more.disabled=true;more.textContent='正在读取…';
+    try{
+      const page=await call('sea_search',{source:'k20',summaries_only:true,query,offset,limit:20});
+      if(current!==revision || !dialog.open) return;
+      dialog.querySelector('strong').textContent='时间海 · K20 文档 · '+page.total+' 篇';
+      if(!page.total) add(results,'p','没有找到匹配的摘要。');
+      for(const row of page.results){
+        const article=add(results,'article','');
+        add(article,'strong',row.title);
+        add(article,'small',[row.time,row.folder,row.images?'含图片附件':''].filter(Boolean).join(' · '));
+        add(article,'p',row.summary);
+        add(article,'small',row.keywords.join(' · '));
+        if(row.topic_id){
+          add(article,'small',row.tags.map(n=>n+' ×'+row.weights[n]).join(' · '));
+          const link=add(article,'button','L2 · '+row.topic+' ↗');
+          link.className='tree-action';
+          link.onclick=()=>{dialog.close();openTopicDetail(row.topic_id);};
+        }
+        if(source.tools.includes('sea_read')){
+          const button=add(article,'button','查看原文');
+          button.className='tree-action';
+          let text;
+          button.onclick=async()=>{
+            if(text){text.hidden=!text.hidden;button.textContent=text.hidden?'查看原文':'收起原文';return;}
+            button.disabled=true;button.textContent='正在读取…';
+            try{
+              const record=await call('sea_read',{id:row.id});
+              if(record.error) throw Error(record.error);
+              text=add(article,'p',record.text);
+              button.textContent='收起原文';
+            } catch{button.textContent='读取失败，重试';}
+            finally{button.disabled=false;}
+          };
+        }
+      }
+      offset=page.next_offset;
+      more.hidden=offset===null;more.textContent='加载更多';
+    }catch{if(current===revision)more.textContent='读取失败，点击重试';}
+    finally{if(current===revision)more.disabled=false;}
+  }
+  more.onclick=load;
+  dialog.querySelector('form').onsubmit=event=>{
+    event.preventDefault();
+    offset=0;query=dialog.querySelector('input').value.trim();results.replaceChildren();dialog.scrollTop=0;
+    void load();
+  };
+  dialog.showModal();void load();
+}
+
 const folderPicker = $('#folder-picker');
 $('#import-text-folder').addEventListener('click', () => {
   $('#import-menu').open = false;
@@ -1382,7 +1674,132 @@ function labelBranch(node, kind, children = [], loadClassic = classicBranch) {
   return branch;
 }
 
+
+let seaSource;
+function appendSeaPages(parent, term) {
+  if (!seaSource?.tools?.includes('sea_search')) return;
+  for (const tag of seaSource.tags.filter(t=>t.personalId===term.id)) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tree-action';
+    button.textContent = '时间海 · 查看关联页';
+    button.title = tag.name + ' · 本地标签副本，对应页面按需读取';
+    button.onclick = () => openSeaPages(tag);
+    parent.append(button);
+  }
+}
+
+function openSeaPages(tag) {
+  const dialog=document.createElement('dialog');
+  dialog.className='sea-pages';
+  document.body.append(dialog);
+  const el=(parent,type,text='')=>{
+    const node=document.createElement(type);
+    node.textContent=text; parent.append(node); return node;
+  };
+  const button=(parent,text,handler)=>{
+    const b=el(parent,'button',text); b.type='button'; b.className='tree-action'; b.onclick=handler; return b;
+  };
+  const header=el(dialog,'header');
+  button(header,'关闭',()=>dialog.close());
+  el(header,'strong','时间海 · '+tag.name);
+  el(dialog,'small','以早期材料为主，许多页面没有日期。OCR 未全面校对，可能错字或漏行。图片为个人原图，分享前请检查隐私。');
+  const result=el(dialog,'div');
+  const more=button(dialog,'读取中…',load);
+  const source=seaSource;
+  let offset=0;
+  const call=(tool,args)=>mcpRequest('seaBrowse',{id:source.server,tool,args});
+  async function load(){
+    more.disabled=true;
+    try{
+      const {data}=await call('sea_search',{source:'page',tag:tag.id,offset,limit:10});
+      header.querySelector('strong').textContent='时间海 · '+tag.name+' · '+data.total+' 页';
+      for(const row of data.results){
+        const card=el(result,'details');
+        el(card,'summary',row.title+' · '+row.time+(row.date_source==='auto'?'（自动识别）':''));
+        el(card,'small',row.tags.join(' · '));
+        const text=el(card,'p',row.excerpt || '此页暂无 OCR 正文');
+        if(source.tools.includes('sea_read')){
+          const full=button(card,'读取整页文字',async()=>{
+            full.disabled=true;
+            try {
+              const {data}=await call('sea_read',{id:row.id});
+              text.textContent=[data.text||'无 OCR 文字',...(data.supplements||[]).map(t=>'手动补充 · '+t),...(data.descriptions||[]).map(t=>t.kind+'描述 · '+t.name+' · '+t.text)].join('\n\n');
+              full.remove();
+            }catch{full.textContent='重试读取'; full.disabled=false;}
+          });
+        }
+        if(source.tools.includes('sea_original')){
+          const image=button(card,'查看扫描原图',async()=>{
+            image.disabled=true; image.textContent='正在读取…';
+            try{
+              const {jpeg}=await call('sea_original',{id:row.id,question:'用户手动查看原页'});
+              const img=el(card,'img');img.alt=row.title;img.src='data:image/jpeg;base64,'+jpeg;
+              image.remove();
+            }catch{image.textContent='重试原图';image.disabled=false;}
+          });
+        }
+      }
+      if (!data.total) el(result,'p','该标签暂时没有关联页。');
+      offset=data.next_offset;
+      more.hidden=offset===null;
+      more.textContent='加载更多';
+    }catch{more.textContent='读取失败，点击重试';}
+    finally {more.disabled=false;}
+  }
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
+  void load();
+}
+
+function appendNameEditor(contents,term,title) {
+  const box=document.createElement('div');
+  box.className='term-name-editor';
+  const aliases=document.createElement('small');
+  const showAliases=()=>{
+    aliases.textContent=term.aliases?.length ? '别名 · '+term.aliases.join('、') : '';
+    aliases.hidden=!aliases.textContent;
+  };
+  showAliases();
+  box.append(aliases);
+  contents.append(box);
+  if (readOnly) return;
+  const edit=document.createElement('button');
+  edit.type='button';
+  edit.className='tree-action';
+  edit.textContent='修改主名';
+  const feedback=document.createElement('small');
+  feedback.setAttribute('role','status');
+  edit.onclick=async()=>{
+    const expected=term.name;
+    const name=window.prompt('修改星轨个人标签主名。旧主名将自动保留为别名，历史原文和时间海不会改变。',expected)?.trim();
+    if(name===undefined || name===expected) return;
+    if(!name){feedback.textContent='主名不能为空';return;}
+    edit.disabled=true;
+    try{
+      const res=await fetch('/api/personal-terms/'+encodeURIComponent(term.id),{
+        method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({name,expected})
+      });
+      const result=await res.json();
+      if(!res.ok) throw Error(result.error||'保存失败');
+      Object.assign(term,result);
+      for (const row of personalTermCatalog) if(row.id===term.id) Object.assign(row,result);
+      if(title) title.textContent=term.name;
+      if(contents.id==='detailterms') $('#detailmeta').textContent='个人词 · '+term.name;
+      showAliases();
+      feedback.textContent='已保存';
+      if(!$('#tag-search').hidden) void loadTagSearch();
+      if(!$('#label-tree').hidden && treeKind==='personal') void loadLabelTree();
+      renderKeywords();
+    }catch(e){feedback.textContent=e.message;}
+    finally{edit.disabled=false;}
+  };
+  box.append(edit,feedback);
+}
+
 function appendLabelDetails(contents, node, kind, prioritizeLinks = false) {
+  if(kind==='personal') appendNameEditor(contents,node);
+  if (kind==='personal') appendSeaPages(contents,node);
   const links = kind === 'personal' ? personalLinkPanel(node) : null;
   if (prioritizeLinks && links) contents.append(links);
   for (const text of [node.usage, node.classic?.map(binding => binding.path).join(' | ')]) {
@@ -1916,7 +2333,7 @@ async function saveConversation(change, id = selected?.id) {
   if (!id || savingConversation) return false;
   savingConversation = true;
   const fields = ['#conversation-title', '#conversation-counterpart', '#save-conversation-identity',
-    '#conversation-searchable', '#conversation-memory-search', '#conversation-web-search', '#memory-strength'].map($);
+    '#conversation-searchable', '#conversation-prefs', '#conversation-memory-search', '#conversation-web-search', '#memory-strength'].map($);
   for (const field of fields) field.disabled = true;
   renderConversations();
   try {
@@ -1932,6 +2349,7 @@ async function saveConversation(change, id = selected?.id) {
   } catch (error) {
     if (selected) {
       $('#conversation-searchable').checked = !!selected.searchable;
+      $('#conversation-prefs').checked = !!selected.aiPreferences;
       $('#conversation-memory-search').checked = !!selected.memorySearch;
       $('#conversation-web-search').checked = !!selected.webSearch;
     }
@@ -2052,6 +2470,230 @@ $('#summarize-conversation').addEventListener('click', async ev => {
   }
 });
 
+
+let mcpServers = [], mcpDraft, mcpBusy = false;
+$('#conversation-prefs').onchange = e => void saveConversation({aiPreferences:e.target.checked});
+{
+  const dialog=$('#prefs-dialog'), form=$('#pref-form'), note=$('#prefs-status');
+  const field=form.querySelector('textarea'), scope=form.querySelector('select'), submit=form.querySelector('[type=submit]');
+  const names={global:'全局',sea:'时间海'}, actions={add:'新增',update:'修改',merge:'合并',lock:'锁定',unlock:'解锁',delete:'删除'};
+  let editing=null, busy=false;
+  function edit(item) {
+    editing=item;
+    field.value=item?.text || '';
+    scope.value=item?.scope || 'global';
+    submit.textContent=item?'保存修改':'添加偏好';
+    $('#pref-cancel').hidden=!item;
+    if(item) field.focus();
+  }
+  function render({items,history}) {
+    const list=$('#prefs-items'), log=$('#prefs-log');
+    list.replaceChildren();
+    log.replaceChildren();
+    note.textContent=items.length+' / 24 条';
+    for(const item of items) {
+      const card=document.createElement('article'), bar=document.createElement('div'), body=document.createElement('div');
+      bar.className='pref-bar';
+      bar.textContent=names[item.scope]+(item.locked?' · 已锁定':'');
+      body.textContent=item.text;
+      card.append(body,bar);
+      function button(label,fn) {
+        const b=document.createElement('button');
+        b.type='button'; b.textContent=label; b.onclick=fn; bar.append(b);
+      }
+      const ref={id:item.id,rev:item.rev};
+      if(!item.locked) button('编辑',()=>edit(item));
+      button(item.locked?'解锁':'锁定',()=>request({action:item.locked?'unlock':'lock',...ref}));
+      if(!item.locked) button('删除',()=>{if(confirm('删除这条偏好？修改记录仍会保留。')) void request({action:'delete',...ref});});
+      list.append(card);
+    }
+    for(const h of history) {
+      const row=document.createElement('article'), after=JSON.parse(h.after_json), before=JSON.parse(h.before_json);
+      const desc=r=>'['+names[r.scope]+'] '+r.text;
+      row.textContent=new Date(h.at).toLocaleString()+' · '+h.actor+' '+actions[h.action]+
+        (h.session?(h.number?' · 对话 #'+h.number:' · 原对话已删除'):'')+'\n'+
+        [before.map(desc).join('\n'),after?desc(after):''].filter(Boolean).join('\n→ ');
+      if(h.source && h.number) {
+        const link=document.createElement('a');
+        link.href='/?chat='+h.number+'&source='+encodeURIComponent(h.source);
+        link.target='_blank'; link.rel='noopener'; link.textContent='查看原话';
+        row.append(document.createElement('br'),link);
+      }
+      log.append(row);
+    }
+  }
+  async function request(payload) {
+    if(busy) return;
+    busy=true;
+    note.textContent='处理中…';
+    try {
+      const res=await fetch('/api/preferences',{method:'POST',headers:{'content-type':'application/json','x-asterlogue-mcp':'1'},body:JSON.stringify(payload)});
+      const data=await res.json();
+      if(!res.ok) throw Error(data.error);
+      render(data);
+      if(payload.action==='update'||payload.action==='add'||editing?.id===payload.id) edit(null);
+    } catch(err) {note.textContent=err.message;} finally {busy=false;}
+  }
+  $('#manage-prefs').onclick=()=>{
+    $('#composer-tools').open=false;
+    edit(null);
+    dialog.showModal();
+    void request({action:'list'});
+  };
+  $('#prefs-close').onclick=()=>dialog.close();
+  $('#pref-cancel').onclick=()=>edit(null);
+  form.onsubmit=e=>{
+    e.preventDefault();
+    void request({action:editing?'update':'add',id:editing?.id,rev:editing?.rev,text:field.value,scope:scope.value});
+  };
+}
+
+const mcpDialog = $('#mcp-dialog'), mcpStatus = $('#mcp-status');
+const mcpKey = id => 'asterlogue.mcp.' + id;
+const mcpSelections = new Map();
+function enabledMcp(id) {
+  if (!id || readOnly) return [];
+  let ids = mcpSelections.get(id);
+  try { ids ??= JSON.parse(localStorage.getItem(mcpKey(id)) || '[]'); } catch {}
+  return mcpServers.filter(s => Array.isArray(ids) && ids.includes(s.id)).map(s => s.id);
+}
+function renderMcpSwitches() {
+  const box = $('#mcp-switches');
+  box.replaceChildren();
+  box.hidden = !selected || !mcpServers.length;
+  if (box.hidden) return;
+  const id = selected.id;
+  for (const server of mcpServers) {
+    const label = document.createElement('label'), check = document.createElement('input');
+    label.className = 'search-toggle';
+    label.title = (server.sea ? '早期档案，OCR 未全面校对。原图未经隐私遮挡，模型可按需复看。\n' : '') + '模型可自动调用：' + server.tools.map(t => t.name).join('、');
+    check.type = 'checkbox';
+    check.checked = enabledMcp(id).includes(server.id);
+    check.onchange = () => {
+      const ids = new Set(enabledMcp(id));
+      if (check.checked) ids.add(server.id); else ids.delete(server.id);
+      mcpSelections.set(id, [...ids]);
+      try { localStorage.setItem(mcpKey(id), JSON.stringify([...ids])); } catch {}
+    };
+    label.append(check, ' MCP · ' + server.name);
+    box.append(label);
+  }
+}
+async function mcpRequest(action, fields = {}) {
+  const res = await fetch('/api/mcp', {method:'POST', headers:{'content-type':'application/json','x-asterlogue-mcp':'1'},
+    body:JSON.stringify({action,...fields})});
+  const result = await res.json();
+  if (!res.ok) throw Error(result.error || '请求失败');
+  return result;
+}
+async function mcpAction(task) {
+  if (mcpBusy) return;
+  mcpBusy = true;
+  mcpStatus.textContent = '处理中…';
+  $('#mcp-fields').disabled = $('#mcp-choice').disabled = true;
+  try { await task(); } catch (e) { mcpStatus.textContent = e.message; }
+  finally { mcpBusy = false; $('#mcp-fields').disabled = $('#mcp-choice').disabled = false; }
+}
+function mcpPreview(preview, selectedTools) {
+  mcpDraft = preview;
+  $('#mcp-fields').hidden = $('#mcp-list').hidden = !!preview;
+  $('#mcp-choice').hidden = !preview;
+  $('#mcp-tools').replaceChildren();
+  mcpStatus.textContent = '';
+  if (!preview) return;
+  $('#mcp-choice-title').textContent = preview.name + ' · 可用工具 ' + preview.tools.length;
+  for (const t of preview.tools) {
+    const row = document.createElement('label'), check = document.createElement('input');
+    const text = document.createElement('span'), detail = document.createElement('small');
+    check.type = 'checkbox'; check.checked = selectedTools.includes(t.name); check.value = t.name;
+    detail.textContent = t.description;
+    text.append(t.name, detail); row.append(check,text); $('#mcp-tools').append(row);
+  }
+  mcpDialog.scrollTop = 0;
+}
+async function refreshMcp() {
+  mcpServers = (await mcpRequest('list')).servers;
+  seaSource = mcpServers.some(s=>s.sea) ? await mcpRequest('seaTree') : undefined;
+  renderSeaLibrary();
+  $('#mcp-count').textContent = mcpServers.length ? '已配置 ' + mcpServers.length + ' 个服务' : '尚未添加';
+  renderMcpSwitches();
+  const list = $('#mcp-list');
+  list.replaceChildren();
+  for (const s of mcpServers) {
+    const row = document.createElement('div'), title = document.createElement('span');
+    row.className = 'mcp-row';
+    title.textContent = s.name + ' · ' + s.type + ' · ' + s.tools.length + ' 项';
+    title.title = s.tools.map(t=>t.name).join('、');
+    row.append(title);
+    const action = (label,handler) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+      b.onclick = () => mcpAction(handler); row.append(b);
+    };
+    action('重测 / 选工具', async () => {
+      if (!confirm('重新连接 ' + s.name + ' 并获取工具？本地服务会重新执行已保存的启动命令。')) { mcpStatus.textContent=''; return; }
+      const r = await mcpRequest('test',{id:s.id});
+      mcpPreview(r.preview,r.selected);
+    });
+    action('移除',async () => {
+      if (confirm('从星轨移除「' + s.name + '」和它的本地配置？')) {
+        await mcpRequest('remove',{id:s.id}); await refreshMcp();
+      }
+      mcpStatus.textContent = '';
+    });
+    list.append(row);
+  }
+}
+function mcpClear() {
+  mcpPreview();
+  for (const id of ['json','url','command','args','extra','name']) $('#mcp-'+id).value = '';
+}
+$('#manage-mcp').onclick = () => {
+  settingsMenu.open = false;
+  mcpDialog.showModal();
+  void mcpAction(async()=>{await refreshMcp(); mcpStatus.textContent='';});
+};
+$('#mcp-close').onclick = () => mcpDialog.close();
+mcpDialog.addEventListener('close',mcpClear);
+$('#mcp-kind').onchange = () => {
+  const kind = $('#mcp-kind').value;
+  for (const [id,show] of Object.entries({json:kind==='json',url:kind==='http',command:kind==='stdio',args:kind==='stdio',extra:kind!=='json'}))
+    $('#mcp-'+id+'-box').hidden = !show;
+  $('#mcp-extra-label').textContent = kind==='http' ? '请求头 JSON（可选）' : '环境变量 JSON（可选）';
+  $('#mcp-extra').value = '';
+};
+$('#mcp-test').onclick = () => mcpAction(async () => {
+  let name = $('#mcp-name').value.trim(), config;
+  const kind = $('#mcp-kind').value;
+  try {
+    if (kind==='json') {
+      config = JSON.parse($('#mcp-json').value);
+      if (config?.mcpServers) {
+        const entries = Object.entries(config.mcpServers);
+        if (entries.length!==1) throw Error('每次请只粘贴一个 MCP 服务');
+        name ||= entries[0][0]; config = entries[0][1];
+      }
+    } else {
+      const extra = JSON.parse($('#mcp-extra').value.trim() || '{}');
+      config = kind==='http' ? {url:$('#mcp-url').value.trim(),headers:extra}
+        : {command:$('#mcp-command').value.trim(),args:$('#mcp-args').value.split(/\r?\n/).filter(Boolean),env:extra};
+    }
+  } catch(e) { throw e instanceof SyntaxError ? Error('JSON 格式有误，请检查引号和路径中的反斜杠') : e; }
+  if (!name || !config) throw Error('请填写名称和服务配置');
+  if (config.command && !confirm('将以当前用户权限运行以下本地程序。请核对命令和参数，只运行可信服务。\n\n'+JSON.stringify([config.command,config.args??[]]))) {
+    mcpStatus.textContent='已取消'; return;
+  }
+  const r = await mcpRequest('test',{name,config});
+  if (mcpDialog.open) mcpPreview(r.preview,r.selected);
+});
+$('#mcp-back').onclick = () => mcpPreview();
+$('#mcp-save').onclick = () => mcpAction(async () => {
+  const tools = [...document.querySelectorAll('#mcp-tools input:checked')].map(e=>e.value);
+  await mcpRequest('save',{token:mcpDraft.id,tools});
+  mcpClear(); await refreshMcp();
+  mcpStatus.textContent = '已保存，请在对话小锤子中勾选此服务。';
+});
+if (!readOnly) void refreshMcp().catch(()=>{$('#mcp-count').textContent='未能读取服务';});
+
 (async () => {
   try {
     conversations = await requestJSON('/api/sessions');
@@ -2059,7 +2701,7 @@ $('#summarize-conversation').addEventListener('click', async ev => {
     renderKeywords();
     const number = new URLSearchParams(location.search).get('chat');
     const convo = conversations.find(item => String(item.number) === number) ?? conversations[0];
-    if (convo) await showConversation(convo);
+    if (convo) await showConversation(convo,new URLSearchParams(location.search).get('source'));
     else statusEl.textContent = readOnly ? '暂无对话' : '点「＋ 新建」开始';
   } catch (error) {
     statusEl.textContent = '读取对话列表失败：' + error.message;

@@ -2,10 +2,12 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 export const defaultContextSettings: ContextSettings = {
-  mode: 'dynamic', switchBelow: .14, extendAbove: .35, pressure: 75, target: 40, upper: 90,
+  mode: 'dynamic', rawRounds: 10, rawTokens: 16384, switchBelow: .14, extendAbove: .35, pressure: 75, target: 40, upper: 90,
 };
 export interface ContextSettings {
   mode: 'dynamic' | 'fixed' | 'pressure';
+  rawRounds: number;
+  rawTokens: number;
   switchBelow: number;
   extendAbove: number;
   pressure: number;
@@ -54,11 +56,14 @@ export function updateSettings(path: string, current: UserSettings, body: Record
       if (!['dynamic', 'fixed', 'pressure'].includes(requested.mode)) throw new Error('请选择有效的压缩模式');
       context.mode = requested.mode;
     }
-    for (const key of ['switchBelow', 'extendAbove', 'pressure', 'target', 'upper'] as const) {
+    for (const key of ['rawRounds', 'rawTokens', 'switchBelow', 'extendAbove', 'pressure', 'target', 'upper'] as const) {
       const value = requested[key];
       if (value !== undefined) context[key] = value;
     }
   }
+  if (!Number.isInteger(context.rawRounds) || context.rawRounds < 1 || context.rawRounds > 100 ||
+      !Number.isInteger(context.rawTokens) || context.rawTokens < 512 || context.rawTokens > 262144)
+    throw new Error('完整保留轮数应为 1–100，历史预算为 512–262144 token');
   if (!Number.isFinite(context.switchBelow) || !Number.isFinite(context.extendAbove) ||
     context.switchBelow < 0 || context.extendAbove > 1 || context.switchBelow >= context.extendAbove)
     throw new Error('相关度阈值需要在 0–1 之间，切题阈值应小于扩展阈值');

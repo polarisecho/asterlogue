@@ -12,6 +12,22 @@ header { display: flex; align-items: center; gap: 12px; min-height: 48px; paddin
 .header-menu[open] > summary, #compact-next[aria-pressed="true"] { background: var(--selected) }
 .header-popover { position: absolute; top: calc(100% + 8px); left: 0; z-index: 6; width: min(385px, calc(100vw - 24px)); max-height: calc(100dvh - 70px); overflow: auto; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 8px 18px #0005 }
 .settings-panel { display: grid; gap: 10px }
+#background-menu .header-popover { font-size:13px; line-height:1.6; overflow-wrap:anywhere }
+#background-menu .bg-heading { display:flex; justify-content:space-between; align-items:center; gap:6px; margin:4px 0 7px }
+#background-menu .bg-heading:not(:first-child) { margin-top:16px }
+#background-menu .bg-heading span,#background-menu small { color:var(--mut); font-size:12px; display:block }
+#background-menu article { padding:7px 0; border-top:1px solid var(--line) }
+#background-menu article:first-child { border-top:none; padding-top:0 }
+#background-menu[data-active] summary::after { content:""; margin-left:5px; display:inline-block; width:6px; height:6px; border-radius:50%; background:#67cb98 }
+#bg-queue span { display:inline-block; padding:2px 6px; margin:0 4px 5px 0; background:var(--bg); border:1px solid var(--line); border-radius:5px }
+@media (max-width:600px) {
+  .chat-page .app-header { flex-wrap:wrap; align-content:center; row-gap:0 }
+  .chat-page .app-header h1 span { display:none }
+  .chat-page .app-header .pane-toggle { padding-inline:4px }
+  .chat-page .app-header .status { order:10; flex:1 0 100%; line-height:18px }
+  .chat-page .app-header .pane-toggle-right { margin-left:auto }
+  body.chat-page { --app-header-height:calc(64px + env(safe-area-inset-top,0px)) }
+}
 .settings-panel fieldset { min-width: 0; margin: 0; padding: 7px 9px 9px; border: 1px solid var(--line); border-radius: 5px }
 .settings-panel legend { padding-inline: 4px; color: var(--mut) }
 .settings-panel label { display: grid; gap: 3px; font-size: 12px }
@@ -114,6 +130,15 @@ main { display: flex; gap: 10px; padding: 10px; height: calc(100dvh - 48px) }
 .message-actions button:disabled { opacity: .55; cursor: default }
 .msg .body { white-space: pre-wrap; word-break: break-word }
 .msg .body a { color: var(--acc); text-underline-offset: 3px }
+.sea-previews { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 }
+.sea-previews button { background:var(--hover); color:var(--mut); border:1px solid var(--line); padding:5px; font-size:12px; border-radius:7px; cursor:pointer }
+.sea-previews img { display:block; width:144px; height:158px; object-fit:contain; margin:0 auto 4px; cursor:zoom-in }
+.sea-zoom { max-width:94vw; max-height:94vh; padding:0; background:var(--bg); color:inherit; border:1px solid var(--line); border-radius:8px }
+.sea-zoom::backdrop { background:#000b }
+.sea-zoom div { position:sticky; top:0; left:0; padding:8px; font-size:12px; background:var(--bg) }
+.sea-zoom button { margin-right:10px }
+.sea-zoom img { display:block; max-width:92vw; max-height:82vh; cursor:zoom-in }
+.sea-zoom img.actual { max-width:none; max-height:none; cursor:zoom-out }
 .tool-log, .tool { margin-top: 6px; font-size: 12px }
 .tool-log > summary, .tool > summary { cursor: pointer; color: var(--mut); overflow-wrap: anywhere }
 .tool-log > .tool { margin-left: 12px }
@@ -316,3 +341,54 @@ body[data-read-only] #import-menu { display: none }
   #detailbody { max-height: none; overflow: visible }
   .scan-page main { padding: 8px }
 }
+#mcp-dialog { width: min(460px, 95vw); max-height: 88dvh; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 16px }
+#mcp-dialog::backdrop { background: #0009 }
+#mcp-dialog [hidden] { display: none }
+#mcp-dialog button { font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; cursor: pointer }
+#mcp-dialog small, #mcp-status, #mcp-count { color: var(--mut); font-size: 12px; line-height: 1.5; display: block; overflow-wrap: anywhere }
+#mcp-dialog small { margin: 7px 0 }
+#mcp-dialog #mcp-test, #mcp-dialog #mcp-save { background: var(--ink); color: var(--bg) }
+.mcp-row { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere }
+.mcp-row > :first-child { flex: 1; min-width: 0 }
+#mcp-list .mcp-row { font-size: 13px; border-top: 1px solid var(--line); padding: 8px 0 }
+#mcp-tools { max-height: 36dvh; overflow: auto; margin-bottom: 10px }
+#mcp-tools label { display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; padding: 6px; border-top: 1px solid var(--line) }
+#mcp-tools small { margin: 2px 0 }
+#mcp-switches { max-height: 25vh; overflow: auto; overflow-wrap: anywhere }
+#mcp-switches label + label { margin-top: 6px }
+#composer-tools:has(#mcp-switches input:checked) > summary { background: var(--selected) }
+.sea-pages { width: min(620px, 96vw); max-height: 86dvh; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 16px 16px; overflow-wrap: anywhere }
+.sea-pages::backdrop { background: #0009 }
+.sea-pages header { position: sticky; top: 0; padding: 14px 0; background: var(--panel) }
+.sea-pages header button { float: right }
+.sea-pages small { color: var(--mut); display: block; margin-bottom: 10px }
+.sea-pages details { border-top: 1px solid var(--line); padding: 8px 0 }
+.sea-pages summary { cursor: pointer }
+.sea-pages p { white-space: pre-wrap }
+.sea-pages button { margin-right: 5px }
+.sea-pages img { width: 100%; display: block; margin-top: 10px }
+.term-name-editor { margin-block: 5px }
+.term-name-editor small { color: var(--mut); overflow-wrap: anywhere; margin: 0 5px }
+.term-name-editor small:first-child { display:block; margin: 4px 0 }
+#misc-dialog { width:min(420px,94vw); color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:9px }
+#misc-dialog::backdrop { background:#0009 }
+#misc-dialog small,.k20-list small { color:var(--mut) }
+.k20-list form { display:flex; gap:8px; margin-top:10px }
+.k20-list input { flex:1; min-width:0; font:inherit; border:1px solid var(--line); border-radius:5px; padding:5px 8px; background:var(--bg) }
+.k20-list article { padding:14px 0; border-top:1px solid var(--line) }
+.k20-list article small { margin:4px 0 }
+.k20-list article p { margin:8px 0; line-height:1.75 }
+.k20-list article p:last-child { padding:10px; background:var(--bg); border-radius:6px }
+#composer-tools .composer-tools-menu { max-height:70dvh; overflow:auto }
+.pref-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.pref-bar button:first-of-type { margin-left:auto }
+#prefs-dialog { width:min(500px,94vw); max-height:85dvh; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:18px; font-size:14px }
+#prefs-dialog::backdrop { background:#0009 }
+#prefs-dialog textarea { width:100%; box-sizing:border-box; resize:vertical; margin-bottom:6px }
+#prefs-dialog article { border-top:1px solid var(--line); padding:12px 0; overflow-wrap:anywhere; white-space:pre-wrap; line-height:1.6 }
+#prefs-dialog article .pref-bar { margin-top:6px; font-size:12px; color:var(--mut) }
+#prefs-dialog p,#prefs-status,#prefs-log { font-size:13px; color:var(--mut); line-height:1.6 }
+#prefs-dialog details,#prefs-status { margin:12px 0 }
+#prefs-dialog button { font-size:13px; padding:5px 9px; cursor:pointer }
+#prefs-dialog button[hidden], body[data-read-only] #manage-prefs { display:none }
+#prefs-dialog a { color:var(--ink) }

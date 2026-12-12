@@ -16,6 +16,20 @@ export interface OutMsg {
 
 type ImageMessage = { role: 'user'; content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[] };
 
+// Only the in-memory message carries the scan. Tool history and replay store the page reference.
+const scans = new WeakMap<OutMsg,string>();
+export function scanMessage(text:string, jpeg:string): OutMsg {
+  const message:OutMsg = {role:'user',content:text};
+  scans.set(message,jpeg);
+  return message;
+}
+export function scanCost(message:OutMsg) { return scans.has(message) ? 1024 : 0; }
+function wireMessage(message:OutMsg | ImageMessage) {
+  const jpeg = scans.get(message as OutMsg);
+  return jpeg ? {role:'user',content:[{type:'text',text:message.content},
+    {type:'image_url',image_url:{url:jpeg}}]} : message;
+}
+
 export interface ToolSpec {
   type: 'function';
   function: { name: string; description: string; parameters: Record<string, unknown> };
@@ -49,7 +63,7 @@ export async function* streamChat(
       headers,
       signal,
       body: JSON.stringify({
-        model: cfg.model, messages, stream: true, ...(tools.length ? { tools } : {}),
+        model: cfg.model, messages:messages.map(wireMessage), stream: true, ...(tools.length ? { tools } : {}),
         ...(reportUsage ? { stream_options: { include_usage: true } } : {}),
       }),
     });

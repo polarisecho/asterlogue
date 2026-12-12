@@ -45,6 +45,7 @@ export function open(path: string): DatabaseSync {
   if (!sessionCols.has('number')) db.exec('ALTER TABLE sessions ADD COLUMN number INTEGER');
   if (!sessionCols.has('counterpart')) db.exec("ALTER TABLE sessions ADD COLUMN counterpart TEXT NOT NULL DEFAULT ''");
   if (!sessionCols.has('searchable')) db.exec('ALTER TABLE sessions ADD COLUMN searchable INTEGER NOT NULL DEFAULT 1');
+  if (!sessionCols.has('ai_preferences')) db.exec('ALTER TABLE sessions ADD COLUMN ai_preferences INTEGER NOT NULL DEFAULT 1');
   if (!sessionCols.has('memory_strength')) db.exec('ALTER TABLE sessions ADD COLUMN memory_strength INTEGER NOT NULL DEFAULT 1 CHECK(memory_strength BETWEEN 0 AND 3)');
   if (!sessionCols.has('web_search')) db.exec('ALTER TABLE sessions ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0');
   if (!sessionCols.has('memory_search')) {
@@ -203,8 +204,10 @@ export function listSessions(d: DatabaseSync, id?: string) {
   // Read-only snapshots may predate the web search toggle.
   const hasParent = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='archive_parent'").get();
   const hasStrength = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='memory_strength'").get();
+  const hasPreferences = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='ai_preferences'").get();
   const hasWebSearch = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='web_search'").get();
   return d.prepare(`SELECT s.id, s.number, s.title, s.counterpart, s.searchable, s.memory_search AS memorySearch,
+    ${hasPreferences ? 's.ai_preferences' : '0'} AS aiPreferences,
     ${hasStrength ? 's.memory_strength' : '1'} AS memoryStrength,
     ${hasWebSearch ? 's.web_search' : '0'} AS webSearch,
     ${hasParent ? '(SELECT count(*) FROM sessions branch WHERE branch.archive_parent = s.id)' : '0'} AS branches,
@@ -405,7 +408,9 @@ export function archiveChips(d: DatabaseSync, layer: string, selection?: { kind:
   const source = layer === 'l2' ? 'topic_labels a JOIN topics x ON x.id = a.topic_id'
     : `topic_labels a JOIN topic_links l ON l.topic_id = a.topic_id AND l.src = a.src
     JOIN ${target} JOIN topics t ON t.id = a.topic_id AND t.session_id = x.session_id`;
-  const visible = `JOIN sessions s ON s.id = x.session_id LEFT JOIN sessions parent ON parent.id = s.archive_parent
+  const visible = layer === 'l2' ? `LEFT JOIN sessions s ON s.id = x.session_id LEFT JOIN sessions parent ON parent.id = s.archive_parent
+    WHERE (coalesce(parent.searchable, s.searchable) = 1 OR EXISTS (SELECT 1 FROM topic_links k WHERE k.topic_id=x.id AND k.kind='k20'))`
+    : `JOIN sessions s ON s.id = x.session_id LEFT JOIN sessions parent ON parent.id = s.archive_parent
     WHERE coalesce(parent.searchable, s.searchable) = 1`;
   const labels = `SELECT a.label_kind AS kind, a.label_id AS key, coalesce(p.name, n.path) AS name,
     a.at AS recent, x.id AS target FROM ${source}
@@ -872,6 +877,7 @@ export interface TopicHit {
    nodeIds 是已展开（父含子）的节点 ID，多选任一命中（OR）；
    与日期 / 对话编号 / 对手方等既有筛选叠加（AND）。 */
 export interface TopicSearchFilters extends ArchiveFilters {
+  includeK20?: boolean;
   category?: 'classic' | 'personal';
   nodeIds?: string[];
 }
@@ -912,12 +918,13 @@ export function searchTopics(d: DatabaseSync, query: string, top = 3, ratio = 0.
       UNION ALL
       SELECT l.topic_id, m.at FROM topic_links l
       JOIN messages m ON l.kind = 'l0' AND m.id = l.target_id AND m.status <> 'interrupted'
+      ${opts.includeK20 ? "UNION ALL SELECT topic_id,nullif(at,0) FROM topic_links WHERE kind='k20'" : ''}
     ) SELECT t.id, t.name, t.aliases, t.gist, t.session_id, max(e.source_at) AS source_at,
       coalesce((SELECT max(tl.weight) FROM topic_labels tl WHERE tl.topic_id = t.id), 0) AS weight
     FROM topics t LEFT JOIN sessions s ON s.id = t.session_id
     LEFT JOIN sessions parent ON parent.id = s.archive_parent
     LEFT JOIN evidence e ON e.topic_id = t.id AND e.source_at >= ? AND e.source_at < ?
-    WHERE t.session_id IS NOT NULL AND coalesce(parent.searchable, s.searchable, 1) = 1
+    WHERE (t.session_id IS NOT NULL ${opts.includeK20 ? "OR EXISTS (SELECT 1 FROM topic_links k WHERE k.topic_id=t.id AND k.kind='k20')" : ''}) AND coalesce(parent.searchable, s.searchable, 1) = 1
     AND (? IS NULL OR coalesce(parent.id, t.session_id) = ?)
     AND (? IS NULL OR coalesce(parent.counterpart, s.counterpart) = ? COLLATE NOCASE)
     AND (? = '' OR EXISTS (SELECT 1 FROM topic_labels tl WHERE tl.topic_id = t.id AND tl.label_kind = ?))
@@ -998,7 +1005,7 @@ export function getTopicWithLinks(
   const topic: TopicRow = { id: row.id, name: row.name, aliases: JSON.parse(row.aliases || '[]') as string[],
     gist: row.gist, at: row.at, sessionId: row.session_id };
   if (overview) return { topic, links: [] };
-  const links = d.prepare('SELECT * FROM topic_links WHERE topic_id = ? ORDER BY at').all(id) as
+  const links = d.prepare('SELECT * FROM topic_links WHERE topic_id = ? AND kind <> \'k20\' ORDER BY at').all(id) as
     { kind: 'l1' | 'l0'; target_id: string; label: string; at: number }[];
   const views: TopicLinkView[] = [];
   for (const l of links) {

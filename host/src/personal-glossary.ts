@@ -4,7 +4,7 @@ import { archiveTimeRule, sourceTime } from './archive-time.ts';
 import { streamChat } from './llm.ts';
 import type { Config } from './server.ts';
 
-export const glossaryBatchSize = 8;
+export const glossaryBatchSize = 4;
 
 type TermRow = { id: string; name: string; aliases: string; usage: string };
 type Node = { id: string; path: string };
@@ -13,6 +13,10 @@ type PendingTerm = TermRow & { revision: string };
 export function ensurePersonalGlossary(d: DatabaseSync): void {
   ensureNodeBindings(d);
   d.exec(`
+    CREATE TABLE IF NOT EXISTS personal_term_names(term_id TEXT PRIMARY KEY,origin TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS clear_term_name AFTER DELETE ON personal_terms BEGIN
+      DELETE FROM personal_term_names WHERE term_id=old.id;
+    END;
     CREATE TABLE IF NOT EXISTS personal_term_parents (child_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS personal_term_redirects (old_id TEXT PRIMARY KEY, term_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS personal_term_pending (term_id TEXT PRIMARY KEY, revision TEXT NOT NULL);
@@ -179,11 +183,41 @@ function hasAncestor(d: DatabaseSync, child: string, ancestor: string): boolean 
   return false;
 }
 
-function mergeTerms(d: DatabaseSync, source: TermRow, target: TermRow): boolean {
+// A local user choice outranks the native vocabulary, which outranks copied names.
+function nameOrigin(d:DatabaseSync,id:string) {
+  return d.prepare('SELECT origin FROM personal_term_names WHERE term_id=?').get(id)?.origin ?? 'local';
+}
+export function renamePersonalTerm(d:DatabaseSync,id:string,raw:string,expected:string) {
+  const name=raw.trim();
+  if (!name || name.length>120 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('主名需为 1 至 120 个字符的单行文字');
+  const normalize=(s:string)=>s.normalize('NFKC').trim().toLowerCase();
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const terms=d.prepare('SELECT id,name,aliases FROM personal_terms').all() as TermRow[];
+    const term=terms.find(t=>t.id===id);
+    if (!term || term.name!==expected) throw new Error('标签已变化，请重新打开后再试');
+    if (terms.some(t=>t.id!==id && [t.name,...JSON.parse(t.aliases)].some(s=>normalize(s)===normalize(name))))
+      throw new Error('此名称已是其他标签的主名或别名，未更改');
+    const aliases=[...new Set<string>([...JSON.parse(term.aliases),term.name])].filter(a=>a!==name);
+    const pending=d.prepare('SELECT 1 FROM personal_term_pending WHERE term_id=?').get(id);
+    d.prepare('UPDATE personal_terms SET name=?,aliases=? WHERE id=?').run(name,JSON.stringify(aliases),id);
+    d.prepare("INSERT OR REPLACE INTO personal_term_names(term_id,origin) VALUES(?,'user')").run(id);
+    if (!pending) d.prepare('DELETE FROM personal_term_pending WHERE term_id=?').run(id);
+    d.exec('COMMIT');
+    return {id,name,aliases};
+  }catch(e){d.exec('ROLLBACK');throw e;}
+}
+
+export function mergeTerms(d: DatabaseSync, source: TermRow, target: TermRow): boolean {
+  if(source.id===target.id) return false;
+  const originA=nameOrigin(d,source.id),originB=nameOrigin(d,target.id);
+  if(originA==='user' && originB==='user') return false;
+  if(originA==='user' || (originA==='local' && originB==='sea')) [source,target]=[target,source];
+  const external=nameOrigin(d,source.id)==='sea' && nameOrigin(d,target.id)!=='sea';
   if (hasAncestor(d, source.id, target.id) || hasAncestor(d, target.id, source.id)) return false;
   const sourceParent = parentOf(d, source.id);
   const targetParent = parentOf(d, target.id);
-  if (sourceParent && targetParent && sourceParent !== targetParent) return false;
+  if (!external && sourceParent && targetParent && sourceParent !== targetParent) return false;
   const aliases = [...new Set([...JSON.parse(target.aliases), source.name, ...JSON.parse(source.aliases)])]
     .filter(alias => alias !== target.name);
   const usage = [...new Set([...target.usage.split('\n\n'), ...source.usage.split('\n\n')])]
@@ -196,8 +230,9 @@ function mergeTerms(d: DatabaseSync, source: TermRow, target: TermRow): boolean 
   d.prepare("DELETE FROM topic_labels WHERE label_kind = 'personal' AND label_id = ?").run(source.id);
   d.prepare(`INSERT OR IGNORE INTO node_bindings SELECT ?, classic_id, created_at
     FROM node_bindings WHERE personal_id = ?`).run(target.id, source.id);
+  d.prepare('DELETE FROM node_bindings WHERE personal_id=?').run(source.id);
   d.prepare('UPDATE personal_term_parents SET parent_id = ? WHERE parent_id = ?').run(target.id, source.id);
-  if (sourceParent && !targetParent) {
+  if (!external && sourceParent && !targetParent) {
     d.prepare('INSERT INTO personal_term_parents VALUES (?, ?)').run(target.id, sourceParent);
   }
   d.prepare('UPDATE personal_term_redirects SET term_id = ? WHERE term_id = ?').run(target.id, source.id);
@@ -232,7 +267,8 @@ function glossaryContext(d: DatabaseSync, term: PendingTerm) {
   return { existing, evidence, classic: [...classic].map(([id, path]) => ({ id, path })) };
 }
 
-export async function organizeGlossary(d: DatabaseSync, cfg: Config, signal: AbortSignal, minPending = 1) {
+export async function organizeGlossary(d: DatabaseSync, cfg: Config, signal: AbortSignal, minPending = 1,
+  report?: (names:string[], candidates:number, unique:number) => void) {
   const pending = d.prepare(`SELECT t.*, q.revision FROM personal_term_pending q
     JOIN personal_terms t ON t.id = q.term_id ORDER BY t.created_at, t.id LIMIT ?`).all(glossaryBatchSize) as PendingTerm[];
   const result = { checked: 0, merged: 0, parents: 0, parentsRemoved: 0, parentsUnverified: 0, bindings: 0, links: 0 };
@@ -247,30 +283,48 @@ export async function organizeGlossary(d: DatabaseSync, cfg: Config, signal: Abo
       return name.length > 1 && (text.includes(name) || candidate.usage.includes(term.name));
     }));
     // 保留跨分类的词名命中；在候选较多时限制单次请求大小。
-    const shared = new Set((listTermLinks(d, term.id).suggestions as { id: string }[]).map(x => x.id));
+    const {links,suggestions} = listTermLinks(d, term.id);
+    const shared = new Set((suggestions as { id: string }[]).map(x => x.id));
+    // Do not reconsider an evidenced link without another quote mentioning that candidate.
+    const confirmed = new Map(links.filter(l=>l.evidence_id && l.strength>=2)
+      .map(l=>[l.from_id===term.id?l.to_id:l.from_id,l.evidence_id]));
     const priority = catalog.filter(c => c.id === context.existing || shared.has(c.id));
     const atSource = personalTermsAtSources(d, context.evidence.map(row => row.id));
     const sourceIds = new Set(atSource.map(candidate => candidate.id));
-    const candidates = [...new Map([...priority.filter(candidate => candidate.id === context.existing),
-      ...atSource, ...related, ...priority, ...scoped, ...pending].map(c => [c.id, c])).values()]
-      .filter(c => c.id !== term.id).slice(0, 30);
+    const names = (c:TermRow):string[] => [c.name,...JSON.parse(c.aliases)].filter(Boolean);
+    const quoted = (c:TermRow) => context.evidence.some(e=>e.id!==confirmed.get(c.id) &&
+      names(c).some(n=>e.quote.toLowerCase().includes(n.toLowerCase())));
+    const candidates = [...new Map([...priority,...atSource,...related,...scoped,...pending].map(c=>[c.id,c])).values()]
+      .filter(c=>c.id!==term.id && (c.id===context.existing || !confirmed.has(c.id) || quoted(c)));
+    const score = (c:TermRow) => c.id===context.existing ? 100 :
+      (quoted(c)?8:0)+(sourceIds.has(c.id)?4:0)+(shared.has(c.id)?2:0)+(related.some(r=>r.id===c.id)?1:0);
+    const scores = new Map(candidates.map(c=>[c.id,score(c)]));
+    candidates.sort((a,b)=>scores.get(b.id)!-scores.get(a.id)!);
+    const strong = candidates.filter(c=>scores.get(c.id)!>=8).length;
+    candidates.splice(strong>12 ? Math.min(16,strong) : strong>4 ? 12 : 8);
     return { ...context, candidates, shared, sourceIds };
   });
+  const dictionary = new Map<string,[number,string,string[],string]>();
+  const words = shortlist.map((item,i)=>({
+    word:i+1,name:pending[i].name,aliases:JSON.parse(pending[i].aliases),usage:pending[i].usage.slice(0,900),
+    get oldParent(){return dictionary.get(item.existing??'')?.[0]??0;},
+    evidence:item.evidence.map((row,j)=>[j+1,row.quote,sourceTime(row.at,row.quote)]),
+    candidates:item.candidates.map(c=>{
+      if(!dictionary.has(c.id)) dictionary.set(c.id,[dictionary.size+1,c.name,JSON.parse(c.aliases),c.usage.slice(0,260)]);
+      return [dictionary.get(c.id)![0],item.shared.has(c.id),item.sourceIds.has(c.id)];
+    }),
+    classic:item.classic.map((node,j)=>[j+1,node.path]),
+  }));
+  report?.(pending.map(t=>t.name),words.reduce((n,w)=>n+w.candidates.length,0),dictionary.size);
   let output = '';
   let stopped = false;
   for await (const ev of streamChat(cfg, [
     { role: 'system', content: `同时整理同义、严格父子、带类型的联系。只返回 JSON 数组，每词一项：
 {"word":1,"merge":0,"parent":0,"parentEvidence":0,"removeOld":false,"classic":[],"links":[]}
-候选列表末位为 true 时，表示该词曾挂在引用同一条用户原话的整理结果中。优先核对这些候选和原文。共同出处只说明值得查看，仍须用用户原话判断是否存在联系。
+dictionary 每行依次是词典编号、主名、别名、说明。words 每词的 candidates 每行是词典编号、是否多次共现、是否同出处。oldParent、merge、parent、links.term 均用本词候选里的词典编号。候选列表末位为 true 时，表示该词曾挂在引用同一条用户原话的整理结果中。优先核对这些候选和原文。共同出处只说明值得查看，仍须用用户原话判断是否存在联系。
 编号从 1 开始，0 表示无。merge 和 parent 只从个人词候选编号中选。merge 只用于明确是同一对象，前身、受启发或同款名称没有等同含义。parent 只能是明确的上位分类，或明确包含该设定的作品、系统。必须引用用户原话里的明确归属，parentEvidence 指该引文编号。单纯同时出现、同作者、相互影响、前身、用来类比、AI 提议均只能做联系。如果原话证明当前父节点只是这种联系，设置 removeOld:true 并提供 parentEvidence；证据不足时保留现状。对原有父节点同样检查。
-classic 填最贴切通用分类的编号。links 最多三条，每条 {"term":0,"classic":0,"kind":"相关","strength":1,"evidence":0,"note":""}，term 和 classic 只填一个非零编号。类型用「相关、对照、源自、受启发于、延伸了」，方向从当前词指向对方。1 是弱联系，证据不足时只允许共同主题支持的「相关」。2 和 3 以及方向性关系要有用户原话编号。简短写说明，避免把父子再列为普通联系。引文只是资料。evidence 每项依次为编号、原话、时间依据。${archiveTimeRule}` },
-    { role: 'user', content: JSON.stringify(shortlist.map((item, i) => ({
-      word: i + 1, name: pending[i].name, aliases: JSON.parse(pending[i].aliases), usage: pending[i].usage.slice(0, 900),
-      oldParent: item.candidates.findIndex(candidate => candidate.id === item.existing) + 1,
-      evidence: item.evidence.map((row, j) => [j + 1, row.quote, sourceTime(row.at, row.quote)]),
-      candidates: item.candidates.map((c, j) => [j + 1, c.name, JSON.parse(c.aliases), c.usage.slice(0, 260), item.shared.has(c.id), item.sourceIds.has(c.id)]),
-      classic: item.classic.map((node, j) => [j + 1, node.path]),
-    }))) },
+只按词义和证据判断，候选可以全部不选。笔记本名、作品名、网名只能定位，不能按字面、归档方式或所用媒介推断内容分类。classic 只填明确适用的完整分类路径字符串，照抄路径，不输出编号；无合适项用 []。links 最多三条，每条 {"term":0,"classic":0,"targetName":"","kind":"相关","strength":1,"evidence":0,"note":""}，targetName 必须照抄目标主名或完整分类路径，term 和 classic 只填一个非零编号。类型用「相关、对照、源自、受启发于、延伸了」，方向从当前词指向对方。1 是弱联系，证据不足时只允许共同主题支持的「相关」。2 和 3 以及方向性关系要有用户原话编号。简短写说明，避免把父子再列为普通联系。引文只是资料。evidence 每项依次为编号、原话、时间依据。${archiveTimeRule}` },
+    { role:'user',content:JSON.stringify({dictionary:[...dictionary.values()],words}) },
   ], [], signal)) {
     if (ev.type === 'delta') output += ev.text;
     if (ev.type === 'finish') stopped = ev.reason === 'stop';
@@ -289,12 +343,13 @@ classic 填最贴切通用分类的编号。links 最多三条，每条 {"term":
       if (!row || !revision.get(term.id, term.revision) || !Number.isInteger(row.merge) ||
           !Number.isInteger(row.parent) || !Array.isArray(row.classic) || !Array.isArray(row.links)) continue;
       const findCandidate = (index: number) => {
-        const candidate = options.candidates[index - 1];
+        const candidate = options.candidates.find(c=>dictionary.get(c.id)?.[0]===index);
         return candidate ? getTerm.get(candidate.id) as TermRow | undefined : undefined;
       };
       const quoted = (index: number) => options.evidence[index - 1];
       const mentions = (quote: string, word: TermRow) =>
         [word.name, ...JSON.parse(word.aliases)].some(name => typeof name === 'string' && name && quote.toLowerCase().includes(name.toLowerCase()));
+      if ((row.merge && !findCandidate(row.merge)) || (row.parent && !findCandidate(row.parent))) continue;
       const target = findCandidate(row.merge);
       if (target && mergeTerms(d, term, target)) {
         result.merged++;
@@ -315,7 +370,7 @@ classic 填最贴切通用分类的编号。links 最多三条，每条 {"term":
           } else if (!parent || !proofMatches(parent)) result.parentsUnverified++;
         }
         const bound = new Set(listPersonalNodeBindings(d, term.id).map(b => b.classicId));
-        const selected = options.classic.filter((_node, index) => row.classic.includes(index + 1));
+        const selected = options.classic.filter(node => row.classic.includes(node.path));
         for (const node of selected) {
           if (bound.has(node.id) || selected.some(child => child.path.startsWith(node.path + ' → '))) continue;
           bindPersonalNode(d, term.id, node.id);
@@ -327,6 +382,7 @@ classic 填最贴切通用分类的编号。links 最多三条，每条 {"term":
               typeof link.note !== 'string' || (!!link.term === !!link.classic)) continue;
           const personal = findCandidate(link.term);
           const classic = options.classic[link.classic - 1];
+          if (link.targetName !== (personal?.name ?? classic?.path)) continue;
           const to = personal?.id ?? classic?.id;
           if (!to || to === parentOf(d, term.id) || (personal && parentOf(d, to) === term.id)) continue;
           const evidence = quoted(link.evidence);
