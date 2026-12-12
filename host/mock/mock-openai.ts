@@ -51,11 +51,11 @@ export async function startMock(
       captured.push({ messages: request.messages ?? [], model: request.model ?? '', tools: request.tools });
       const sys0 = String(request.messages?.[0]?.content ?? '');
       /* 单次生成整理请求的标记（与宿主 SINGLE_PASS_PROMPT 对应；不得与「主题整理」撞车）。 */
-      const isSummaryReq = !request.tools?.length && sys0.includes('只执行单次回合整理');
+      const isSummaryReq = request.messages?.at(-2)?.role === 'system' && String(request.messages.at(-2)?.content).startsWith('只执行单次回合整理');
       /* summary-errors 模式：从 payload 里取本轮用户原话当诊断开关（e2e 用聊天文本指定失败类型）。 */
       const userText = (() => {
         try {
-          const p = JSON.parse(String(request.messages?.[1]?.content ?? '{}')) as { messages?: { role: string; content: string }[] };
+          const p = JSON.parse(String(request.messages?.at(-1)?.content ?? '{}')) as { messages?: { role: string; content: string }[] };
           return p.messages?.find(m => m.role === 'user')?.content ?? '';
         } catch { return ''; }
       })();
@@ -133,7 +133,7 @@ export async function startMock(
             /* L1 有意义而 L2 暂无合适主题：摘要照给，主题数组为空。 */
             send({ choices: [{ delta: { content: '{"summary":"用户询问示例城的设定出处，模型回答并引用原文。","keywords":["故事设定","档案回查"],"topics":[]}' } }] });
           } else {
-            const payload = JSON.parse(String(request.messages?.[1]?.content ?? '{}')) as {
+            const payload = JSON.parse(String(request.messages?.at(-1)?.content ?? '{}')) as {
               messages?: { id: string; role: string; content: string }[];
               classic_nodes?: { id: string }[];
               personal_nodes?: { id: string }[];

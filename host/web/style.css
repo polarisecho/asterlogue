@@ -30,6 +30,9 @@ header { display: flex; align-items: center; gap: 12px; min-height: 48px; paddin
 .pane-icon::before { width: 4px; content: ""; border-right: 1px solid currentColor }
 .pane-toggle-right .pane-icon { transform: scaleX(-1) }
 header h1 { font-size: 16px; margin: 0; white-space: nowrap }
+.app-header h1 { color: #fff }
+.app-header h1 span { font-size: 12px; font-weight: 500; letter-spacing: .025em }
+#composer-tools:has(#conversation-web-search:checked) > summary { background: var(--selected) }
 .status { color: var(--mut); font-size: 12px }
 main { display: flex; gap: 10px; padding: 10px; height: calc(100dvh - 48px) }
 .chat-page > main { gap: 0 }
@@ -86,6 +89,8 @@ main { display: flex; gap: 10px; padding: 10px; height: calc(100dvh - 48px) }
 #conversation-settings h2 { margin: 0; font-size: 16px }
 #conversation-settings label { display: grid; gap: 3px; font-size: 12px }
 #conversation-edit-summary-status, #conversation-edit-error { margin: 0; color: var(--ink); font-size: 12px }
+#delete-conversation { margin-right: auto; color: #ff9292; border-color: #894949 }
+#delete-conversation:hover { background: #692c2c; color: white }
 .conversation-edit-actions { display: flex; justify-content: flex-end; gap: 7px }
 #conversation-bar[hidden] { display: none }
 #conversation-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line) }
@@ -102,9 +107,10 @@ main { display: flex; gap: 10px; padding: 10px; height: calc(100dvh - 48px) }
 .msg.user { align-self: flex-end; background: var(--hover) }
 .msg.assistant { align-self: flex-start; background: var(--bg) }
 .msg .meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; font-size: 11px; color: var(--mut); margin-bottom: 4px }
-.message-actions { margin-left: auto; display: flex; gap: 7px }
-.message-actions button { border: 0; padding: 0; background: transparent; color: inherit; font: inherit; cursor: pointer }
-.message-actions button:hover { color: var(--ink); text-decoration: underline }
+.message-actions { display: flex; justify-content: flex-end; gap: 2px; margin: 5px -5px -4px 0 }
+.message-actions button { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 6px; padding: 0; background: transparent; color: var(--mut); cursor: pointer }
+.message-actions button:hover { color: var(--ink); background: var(--selected) }
+@media (pointer: coarse) { .message-actions button { width: 36px; height: 36px } }
 .message-actions button:disabled { opacity: .55; cursor: default }
 .msg .body { white-space: pre-wrap; word-break: break-word }
 .msg .body a { color: var(--acc); text-underline-offset: 3px }
@@ -117,12 +123,22 @@ body[data-read-only] :is(#new-conversation, #composer, #chat-metrics) { display:
 #composer textarea { width: 100%; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px }
 .composer-toolbar { display: flex; align-items: center; gap: 6px }
 #send { margin-left: auto }
-#send, #searchform button { font: inherit; padding: 6px 14px; border: none; border-radius: 6px; background: var(--acc); color: var(--bg); cursor: pointer }
+#send, #searchform button, #tag-form button { font: inherit; padding: 6px 14px; border: none; border-radius: 6px; background: var(--acc); color: var(--bg); cursor: pointer }
 #send:disabled { background: var(--selected); color: var(--mut); cursor: default }
 .composer-icon { display: grid; place-items: center; width: 31px; height: 31px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font: inherit; font-size: 17px; line-height: 1; list-style: none; cursor: pointer }
 .composer-icon::-webkit-details-marker { display: none }
 .composer-icon:disabled { color: var(--mut); opacity: .66; cursor: default }
 #composer-tools { position: relative }
+#composer-tools .composer-tools-menu { width: min(224px, 100vw - 92px); min-width: 0; gap: 9px; padding: 12px }
+.memory-level { display: grid; gap: 4px; font-size: 12px; padding: 8px 0; border-block: 1px solid var(--line) }
+#memory-strength { width: 100%; margin: 0; accent-color: var(--acc); cursor: pointer }
+#memory-strength:disabled { cursor: default }
+.memory-stops { display: grid; grid-template-columns: repeat(4, 1fr); color: var(--mut); text-align: center }
+.memory-stops span:first-child { text-align: left }
+.memory-stops span:last-child { text-align: right }
+.memory-stops .current { color: var(--ink); font-weight: 600 }
+.memory-level:has(:disabled) :is(label, .memory-stops) { opacity: .55 }
+#memory-hint { color: var(--mut); line-height: 1.5; font-size: 11px; white-space: normal }
 #attachment-menu { position: relative }
 #draft-images { display: flex; flex-wrap: wrap; gap: 5px; margin-block: 6px }
 .queued-image { display: inline-flex; align-items: center; gap: 4px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px }
@@ -139,7 +155,10 @@ body[data-read-only] #import-menu { display: none }
 .composer-tools-menu { position: absolute; z-index: 2; bottom: calc(100% + 6px); left: 0; display: grid; gap: 6px; min-width: max-content; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); box-shadow: 0 4px 10px #0004 }
 #side { width: 318px; flex: none; display: flex; flex-direction: column; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-y: auto }
 #side h2 { font-size: 13px; margin: 0 }
-#archive-view, #label-tree { display: grid; gap: 8px }
+#archive-view, #label-tree, #layer-search, #tag-search { display: grid; gap: 8px; min-width: 0 }
+#tag-results > .tree-branch > summary { font-weight: 600 }
+#tag-results summary.tag-match { color: var(--acc); font-weight: 600 }
+#tag-results .tree-contents { margin-left: 3px; padding-left: 6px }
 #archive-view[hidden], #label-tree[hidden], #tree-used-filter[hidden] { display: none }
 .tree-filters { display: flex; flex-wrap: wrap; gap: 4px 9px; justify-content: flex-end }
 .tree-filters #tree-used-filter { margin-right: auto }
@@ -192,7 +211,7 @@ body[data-read-only] #import-menu { display: none }
 .search-dates label { flex: 1; min-width: 0; font-size: 11px; color: var(--mut) }
 .search-dates input, .search-scope select { display: block; width: 100%; min-width: 0; font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 5px 4px; background: var(--panel) }
 #search-layers button, #search-more { font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel); color: var(--ink); cursor: pointer }
-#search-layers button { flex: 1 }
+#search-layers button { flex: 1; padding-inline: 2px; min-width: 0 }
 /* 关键词块：L2 层按钮后面的主题名+别名 chip 列表 */
 #keyword-panel { display: grid; gap: 6px }
 .keyword-head { display: flex; align-items: center; gap: 6px }
@@ -200,13 +219,17 @@ body[data-read-only] #import-menu { display: none }
 #keyword-filter { flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px }
 #keyword-list { display: flex; flex-wrap: wrap; gap: 5px; max-height: 140px; overflow-y: auto }
 .keyword { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); cursor: pointer }
+#keyword-kind { font: inherit; font-size: 12px; padding: 4px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: var(--panel) }
+.keyword { max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left }
+.keyword[data-kind="classic"]::before, .keyword[data-kind="personal"]::before { content: '#'; margin-right: 3px; color: var(--mut) }
+.keyword[aria-pressed="true"] { border-color: var(--ink); background: var(--hover) }
 .keyword:hover { background: var(--hover); border-color: #737373 }
 .keyword-empty { margin: 0; font-size: 12px; color: var(--mut) }
 #search-layers button[aria-pressed="true"] { color: var(--acc); background: var(--selected); border-color: #737373 }
 #metrics-body { max-height: 240px; overflow: auto; padding: 5px 0; font-size: 12px; color: var(--mut) }
 #metrics-body p { margin: 0 0 4px }
 #metrics-body button { border: 0; padding: 0 4px; background: transparent; color: var(--acc); cursor: pointer }
-#searchq { flex: 1; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; min-width: 0 }
+#searchq, #tag-query { flex: 1; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; min-width: 0 }
 .hit { display: block; width: 100%; text-align: left; font: inherit; font-size: 12px; margin-bottom: 6px; padding: 6px 8px; background: var(--hover); border: 1px solid var(--line); border-radius: 6px; cursor: pointer }
 .hit:hover { background: var(--hover) }
 #detail { border-top: 1px solid var(--line); padding-top: 8px }

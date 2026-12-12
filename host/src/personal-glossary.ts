@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { bindPersonalNode, ensureNodeBindings, listPersonalNodeBindings, relevantClassicNodes } from './knowledge-map.ts';
+import { archiveTimeRule, sourceTime } from './archive-time.ts';
 import { streamChat } from './llm.ts';
 import type { Config } from './server.ts';
 
@@ -209,7 +210,7 @@ function mergeTerms(d: DatabaseSync, source: TermRow, target: TermRow): boolean 
 function glossaryContext(d: DatabaseSync, term: PendingTerm) {
   const existing = parentOf(d, term.id);
   const parent = existing ? d.prepare('SELECT name FROM personal_terms WHERE id = ?').get(existing) as { name: string } | undefined : undefined;
-  const evidence = d.prepare(`SELECT DISTINCT m.id, m.content AS quote,
+  const evidence = d.prepare(`SELECT DISTINCT m.id, m.at, m.content AS quote,
       CASE WHEN ? <> '' AND instr(m.content, ?) > 0 AND instr(m.content, ?) > 0 THEN 2
            WHEN instr(m.content, ?) > 0 THEN 1 ELSE 0 END AS rank
     FROM topic_labels p JOIN topic_links l ON l.topic_id = p.topic_id AND l.src = p.src AND l.kind = 'l0'
@@ -217,7 +218,7 @@ function glossaryContext(d: DatabaseSync, term: PendingTerm) {
     JOIN sessions s ON s.id = m.session_id LEFT JOIN sessions a ON a.id = s.archive_parent
     WHERE p.label_kind = 'personal' AND p.label_id = ? AND coalesce(a.searchable,s.searchable) = 1
     ORDER BY rank DESC, m.at DESC LIMIT 5`).all(parent?.name ?? '', parent?.name ?? '', term.name, term.name, term.id) as
-    { id: string; quote: string }[];
+    { id: string; at: number; quote: string }[];
   for (const row of evidence) {
     const hit = row.quote.indexOf(term.name);
     row.quote = row.quote.slice(Math.max(0, hit - 220), Math.max(0, hit - 220) + 640);
@@ -262,11 +263,11 @@ export async function organizeGlossary(d: DatabaseSync, cfg: Config, signal: Abo
 {"word":1,"merge":0,"parent":0,"parentEvidence":0,"removeOld":false,"classic":[],"links":[]}
 候选列表末位为 true 时，表示该词曾挂在引用同一条用户原话的整理结果中。优先核对这些候选和原文。共同出处只说明值得查看，仍须用用户原话判断是否存在联系。
 编号从 1 开始，0 表示无。merge 和 parent 只从个人词候选编号中选。merge 只用于明确是同一对象，前身、受启发或同款名称没有等同含义。parent 只能是明确的上位分类，或明确包含该设定的作品、系统。必须引用用户原话里的明确归属，parentEvidence 指该引文编号。单纯同时出现、同作者、相互影响、前身、用来类比、AI 提议均只能做联系。如果原话证明当前父节点只是这种联系，设置 removeOld:true 并提供 parentEvidence；证据不足时保留现状。对原有父节点同样检查。
-classic 填最贴切通用分类的编号。links 最多三条，每条 {"term":0,"classic":0,"kind":"相关","strength":1,"evidence":0,"note":""}，term 和 classic 只填一个非零编号。类型用「相关、对照、源自、受启发于、延伸了」，方向从当前词指向对方。1 是弱联系，证据不足时只允许共同主题支持的「相关」。2 和 3 以及方向性关系要有用户原话编号。简短写说明，避免把父子再列为普通联系。引文只是资料。` },
+classic 填最贴切通用分类的编号。links 最多三条，每条 {"term":0,"classic":0,"kind":"相关","strength":1,"evidence":0,"note":""}，term 和 classic 只填一个非零编号。类型用「相关、对照、源自、受启发于、延伸了」，方向从当前词指向对方。1 是弱联系，证据不足时只允许共同主题支持的「相关」。2 和 3 以及方向性关系要有用户原话编号。简短写说明，避免把父子再列为普通联系。引文只是资料。evidence 每项依次为编号、原话、时间依据。${archiveTimeRule}` },
     { role: 'user', content: JSON.stringify(shortlist.map((item, i) => ({
       word: i + 1, name: pending[i].name, aliases: JSON.parse(pending[i].aliases), usage: pending[i].usage.slice(0, 900),
       oldParent: item.candidates.findIndex(candidate => candidate.id === item.existing) + 1,
-      evidence: item.evidence.map((row, j) => [j + 1, row.quote]),
+      evidence: item.evidence.map((row, j) => [j + 1, row.quote, sourceTime(row.at, row.quote)]),
       candidates: item.candidates.map((c, j) => [j + 1, c.name, JSON.parse(c.aliases), c.usage.slice(0, 260), item.shared.has(c.id), item.sourceIds.has(c.id)]),
       classic: item.classic.map((node, j) => [j + 1, node.path]),
     }))) },

@@ -38,12 +38,19 @@ function decodeText(bytes: Buffer): string {
   catch { return new TextDecoder('gb18030', { fatal: true }).decode(bytes); }
 }
 
-function originalTimestamp(text: string, file: string): number | null {
+const documentClock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium',
+});
+
+function documentInfo(text: string, file: string, modified: number) {
+  let dayOnly = false;
+  let intro = '';
+  const extension = extname(file).toLowerCase();
   const keys = ['created_at', 'createdAt', 'created', 'timestamp', 'create_time', 'date', '日期', '时间'];
   function parse(value: unknown): number | null {
     if (typeof value === 'number' && Number.isFinite(value)) value = String(value);
     if (typeof value !== 'string') return null;
-    const normalized = value.trim().replace(/^([12]\d{3})[年/.-](\d{1,2})[月/.-](\d{1,2})日?/, (_, year, month, day) =>
+    const normalized = value.trim().replace(/^(['"])(.*)\1$/, '$2').replace(/^([12]\d{3})[年/.-](\d{1,2})[月/.-](\d{1,2})日?/, (_, year, month, day) =>
       `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`).replace(' ', 'T');
     if (/^\d{10}(?:\.\d+)?$/.test(normalized)) return Math.round(Number(normalized) * 1000);
     if (/^\d{13}$/.test(normalized)) return Number(normalized);
@@ -51,22 +58,41 @@ function originalTimestamp(text: string, file: string): number | null {
     const date = normalized.slice(0, 10);
     const dayTime = Date.parse(date);
     if (!Number.isFinite(dayTime) || new Date(dayTime).toISOString().slice(0, 10) !== date) return null;
+    dayOnly = normalized.length === 10;
     const zoned = normalized.length === 10 ? `${normalized}T00:00:00+08:00` : /Z$|[+-]\d\d:?\d\d$/i.test(normalized) ? normalized : `${normalized}+08:00`;
     const at = Date.parse(zoned);
     return Number.isFinite(at) ? at : null;
   }
-  if (extname(file).toLowerCase() === '.json') {
+  let original: number | null = null;
+  if (extension === '.json') {
     try {
       const data = JSON.parse(text);
-      for (const key of keys) { const at = parse(data?.[key]); if (at !== null) return at; }
+      // 数组内的某条记录不能代表整个文件。
+      for (const key of keys) { original = parse(data?.[key]); if (original !== null) break; }
+      intro = ['summary','description','摘要','简介','title','标题','name','content','正文']
+        .map(k => data?.[k]).find(v => typeof v === 'string' && v.trim()) ?? '';
     } catch { /* Keep original text even when JSON is malformed. */ }
   }
-  for (const line of text.slice(0, 2000).split(/\r?\n/, 12)) {
+  const lines = text.slice(0, 2000).split(/\r?\n/, 24);
+  if (!['.json','.jsonl'].includes(extension)) for (const line of lines) {
+    if (/^\s*(?:```|~~~)/.test(line)) break;
     const header = line.match(/^\s*#*\s*([^:：]+)[:：]\s*(.+)$/);
     const at = parse(header && keys.includes(header[1].trim()) ? header[2] : line.replace(/^\s*#+\s*/, ''));
-    if (at !== null) return at;
+    if (at !== null) { original = at; break; }
   }
-  return null;
+  if (extension === '.md' || extension === '.markdown') {
+    const end = lines[0]?.trim() === '---' ? lines.findIndex((line,i) => i > 0 && line.trim() === '---') : -1;
+    intro = lines.slice(end + 1).find(line => /^#{1,6}\s+/.test(line))?.replace(/^#+\s+/, '') ?? '';
+  }
+  const at = original ?? modified;
+  const dateSource = original === null ? 'file' : 'original';
+  const label = original === null ? '文件修改时间' : dayOnly ? '原文日期' : '原文时间';
+  const stamp = documentClock.format(at);
+  const time = dayOnly && original !== null ? stamp.slice(0, 10) : stamp + ' 北京时间';
+  const excerpt = (intro || text).slice(0, 500).replace(/\s+/g, ' ').trim().slice(0, 100);
+  const brief = [label + ' ' + time, excerpt].filter(Boolean).join(' · ');
+  return { at, dateSource, brief };
+
 }
 
 function importRoot(root: string): string { return resolve(root, '导入'); }
@@ -149,14 +175,13 @@ export function readTextFile(root: string, path: string) {
   const stats = statSync(file);
   if (!stats.isFile() || !textExtensions.has(extname(file).toLowerCase()) || stats.size > maxTextFile) throw new Error('无法读取该文本文件');
   const content = decodeText(readFileSync(file));
-  const original = originalTimestamp(content, file);
-  return { path, content, at: original ?? stats.mtimeMs, dateSource: original === null ? 'file' : 'original' };
+  return { path, content, ...documentInfo(content, file, stats.mtimeMs) };
 }
 
 export function searchTextFiles(root: string, query: string, limit: number) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!terms.length) throw new Error('请提供文本库关键词');
-  const results: { path: string; snippet: string; at: number; score: number }[] = [];
+  const results: { path: string; snippet: string; at: number; dateSource: string; brief: string; score: number }[] = [];
   const folders = listTextFolders(root);
   while (folders.length) {
     const folder = folders.pop()!;
@@ -168,7 +193,7 @@ export function searchTextFiles(root: string, query: string, limit: number) {
         const positions = terms.map(term => haystack.indexOf(term)).filter(index => index >= 0);
         if (!positions.length) continue;
         const start = Math.max(0, Math.min(...positions) - entry.path.length - 60);
-        results.push({ path: entry.path, at: doc.at, snippet: doc.content.slice(start, start + 280), score: positions.length });
+        results.push({ path: entry.path, at: doc.at, dateSource: doc.dateSource, brief: doc.brief, snippet: doc.content.slice(start, start + 280), score: positions.length });
       } catch { /* A file can disappear or change while browsing the library. */ }
     }
   }

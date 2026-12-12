@@ -222,7 +222,7 @@ function renderConversations() {
       edit.type = 'button';
       edit.className = 'conversation-edit-button';
       edit.dataset.conversationEdit = convo.id;
-      edit.title = '编辑标题和对方';
+      edit.title = '编辑或删除对话';
       edit.setAttribute('aria-label', `编辑 ${convo.title}`);
       edit.setAttribute('aria-haspopup', 'dialog');
       edit.textContent = '✎';
@@ -321,6 +321,23 @@ const settingsMenu = $('#workspace-settings');
 const compactButton = $('#compact-next');
 const inlineMetrics = $('#conversation-metrics');
 const composerTools = $('#composer-tools');
+const memorySlider = $('#memory-strength');
+const memoryHints = ['需要关键背景时再查档', '遇到模糊指代或旧事时查档', '主动查找旧讨论，核对关键原文', '跨对话核对相关记录，可能更耗时'];
+function renderMemoryStrength(value) {
+  const enabled = $('#conversation-memory-search').checked;
+  memorySlider.value = String(value ?? 1);
+  memorySlider.disabled = readOnly || savingConversation || !enabled;
+  const level = memorySlider.valueAsNumber;
+  document.querySelectorAll('.memory-stops span').forEach((stop, i) => {
+    stop.classList.toggle('current', i === level);
+    if (i === level) memorySlider.setAttribute('aria-valuetext', stop.textContent);
+  });
+  $('#memory-hint').textContent = enabled ? memoryHints[level] : '搜索记忆已关闭，保留当前档位';
+}
+memorySlider.addEventListener('input', () => renderMemoryStrength(memorySlider.valueAsNumber));
+memorySlider.addEventListener('change', () => {
+  void saveConversation({ memoryStrength: memorySlider.valueAsNumber });
+});
 const attachmentMenu = $('#attachment-menu');
 const imagePicker = $('#image-picker');
 const draftImageList = $('#draft-images');
@@ -559,6 +576,9 @@ async function showConversation(convo, focusId) {
   showConversationTitle(convo.title);
   $('#conversation-searchable').checked = !!convo.searchable;
   $('#conversation-memory-search').checked = !!convo.memorySearch;
+  renderMemoryStrength(convo.memoryStrength);
+  $('#conversation-web-search').checked = !!convo.webSearch;
+  $('#conversation-web-search').disabled = readOnly;
   $('#conversation-searchable').disabled = readOnly;
   $('#conversation-memory-search').disabled = readOnly;
   statusEl.textContent = '正在读取对话…';
@@ -595,7 +615,7 @@ async function showConversation(convo, focusId) {
         showMessageImages(body, meta.images);
       }
       else renderBody(body, row.content);
-      addMessageActions(bubble, row, row.role === 'assistant' && precedingUser?.source === 'chat');
+      addMessageActions(bubble, row, precedingUser);
       if (row.role === 'user') precedingUser = row;
       if (row.id === focusId) focusedMessage = bubble.wrap;
     }
@@ -636,19 +656,33 @@ function addBubble(role, time, speaker, anchor) {
   return { wrap, body, toolLog, toolLogTitle, head };
 }
 
-function addMessageActions(bubble, row, canRegenerate = false) {
+const actionPaths = {
+  copy: 'M9 9h11v12H9z M15 6V3H4v12h2',
+  done: 'M5 12l4 4L19 6',
+  retry: 'M3 11a9 9 0 1 1 2.6 7.4 M3 5v6h6',
+};
+
+function setActionIcon(button, icon, label) {
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.innerHTML = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${actionPaths[icon]}"/></svg>`;
+}
+
+function addMessageActions(bubble, row, precedingUser) {
+  const user = row.role === 'user' ? row : precedingUser;
+  const content = row.role === 'user' ? replayMeta(row).typedText || row.content : row.content;
   const actions = document.createElement('span');
   actions.className = 'message-actions';
   const copy = document.createElement('button');
   copy.type = 'button';
-  copy.textContent = '全文复制';
+  setActionIcon(copy, 'copy', '全文复制');
   copy.addEventListener('click', async () => {
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(row.content);
+      if (navigator.clipboard) await navigator.clipboard.writeText(content);
       else {
         const field = document.createElement('textarea');
         const active = document.activeElement;
-        field.value = row.content;
+        field.value = content;
         field.style.position = 'fixed';
         field.style.opacity = '0';
         document.body.append(field);
@@ -660,25 +694,30 @@ function addMessageActions(bubble, row, canRegenerate = false) {
           active?.focus({ preventScroll: true });
         }
       }
-      copy.textContent = '已复制';
-      setTimeout(() => { copy.textContent = '全文复制'; }, 1200);
+      setActionIcon(copy, 'done', '已复制');
+      setTimeout(() => setActionIcon(copy, 'copy', '全文复制'), 1200);
     } catch (error) {
       statusEl.textContent = '复制失败：' + error.message;
     }
   });
   actions.append(copy);
-  if (canRegenerate && !readOnly && row.kind === 'msg' && row.source === 'chat' && row.status !== 'interrupted') {
+  if (user && !readOnly) {
+    const replace = row.role === 'assistant' && row.source === 'chat' && row.status !== 'interrupted' && user.source === 'chat';
     const regenerate = document.createElement('button');
     regenerate.type = 'button';
-    regenerate.textContent = '重新生成';
-    regenerate.title = '从这条回复之前的对话重新作答';
-    regenerate.addEventListener('click', () => void send('', { id: row.id, anchor: bubble.wrap }));
+    setActionIcon(regenerate, 'retry', replace ? '重新生成' : row.role === 'user' ? '重新发送' : '重新发送原问题');
+    regenerate.addEventListener('click', () => {
+      if (replace) return void send('', { id: row.id, anchor: bubble.wrap });
+      const meta = replayMeta(user);
+      void send(meta.typedText ?? user.content, undefined, [...(meta.images ?? [])]);
+    });
     actions.append(regenerate);
   }
-  bubble.head.append(actions);
+  bubble.wrap.append(actions);
 }
 
 function replayMeta(row) {
+  if (row.meta && typeof row.meta === 'object') return row.meta;
   try { return JSON.parse(row.meta ?? '{}') ?? {} }
   catch { return {} }
 }
@@ -689,6 +728,7 @@ function appendToolResult(bubble, name, args, preview, reused = false) {
   const sum = document.createElement('summary');
   const labels = { search_history: '搜索 L0 原文', search_summaries: '搜索 L1 摘要', search_topics: '搜索 L2 主题',
     find_chat_images: '查找图片附件', inspect_chat_image: '复看原图',
+    web_search: '联网搜索', web_read: '阅读网页',
     read_message: '读取原话', read_summary: '展开摘要', read_topic: '展开主题' };
   sum.textContent = `${labels[name] || name || '工具'}${reused ? '（复用）' : ''}${args ? ' ' + JSON.stringify(args) : ''}`;
   const pre = document.createElement('pre');
@@ -708,15 +748,15 @@ function renderCitations(body) {
     const node = walker.currentNode;
     if (!node.parentElement.closest('a, button, code, pre') && node.data.includes('[')) textNodes.push(node);
   }
-  const labels = { m: '查看原话', s: '查看摘要', t: '查看主题', p: '查看个人词', e: '查看证据' };
+  const labels = { m: '查看原话', s: '查看摘要', t: '查看主题', p: '查看个人词', e: '查看证据', classic: '查看经典分类' };
   for (const node of textNodes) {
     const fragment = document.createDocumentFragment();
     let offset = 0;
-    for (const match of node.data.matchAll(/\[(?:([mstp]):([0-9a-f-]{8,36})|e:([a-z0-9-]{8,36})|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8}))\]/gi)) {
-      const [marker, explicitKind, explicitId, evidenceId, bareId] = match;
+    for (const match of node.data.matchAll(/\[(?:([mstp]):([0-9a-f-]{8,36})|e:([a-z0-9-]{8,36})|([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{8})|(hkm\/[a-z0-9_-]+))\]/gi)) {
+      const [marker, explicitKind, explicitId, evidenceId, bareId, classicId] = match;
       if (bareId && /^\d+$/.test(bareId)) continue;
-      const kind = explicitKind?.toLowerCase() ?? (evidenceId ? 'e' : 'p');
-      const id = (explicitId ?? evidenceId ?? bareId).toLowerCase();
+      const kind = explicitKind?.toLowerCase() ?? (classicId ? 'classic' : evidenceId ? 'e' : 'p');
+      const id = (explicitId ?? evidenceId ?? bareId ?? classicId).toLowerCase();
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'cite';
@@ -762,6 +802,7 @@ messagesEl.addEventListener('click', async ev => {
     if (kind === 's') await openSummaryDetail(id);
     else if (kind === 't') await openTopicDetail(id);
     else if (kind === 'p') await openPersonalCitation(id);
+    else if (kind === 'classic') await openClassicCitation(id);
     else if (kind === 'e' && !/^[a-f0-9-]+$/.test(id)) showCitationNotice('证据', id);
     else await openDetail(id, kind === 'e');
   } catch {
@@ -775,6 +816,27 @@ function showCitationNotice(kind, id) {
   $('#detailmeta').textContent = `${kind} · ${id}`;
   $('#detailbody').textContent = '这条引用在当前档案中无法定位。';
   showArchiveDetail();
+}
+
+let classicCatalog;
+function loadClassicCatalog() {
+  return classicCatalog ??= requestJSON('/api/classification?all=1')
+    .then(data => data.nodes)
+    .catch(error => { classicCatalog = undefined; throw error; });
+}
+
+async function openClassicCitation(id) {
+  const node = (await loadClassicCatalog()).find(item => item.id === id);
+  if (!node) { showCitationNotice('经典分类', id); return }
+  relationPanel.hidden = true;
+  $('#detailmeta').textContent = '经典分类 · ' + node.name;
+  $('#detailbody').textContent = '';
+  const details = $('#detailterms');
+  details.replaceChildren();
+  appendLabelDetails(details, { ...node, usage: node.path }, 'classic');
+  details.hidden = false;
+  showArchiveDetail();
+  $('#detail').scrollIntoView({ block: 'nearest' });
 }
 
 async function openPersonalCitation(id) {
@@ -957,11 +1019,12 @@ async function send(text, regeneration, images = []) {
   renderConversations();
   $('#send').disabled = true;
   statusEl.textContent = regeneration ? '正在重新生成…' : '思考中…';
+  const sentUser = { role: 'user', source: 'chat', content: text, meta: { images } };
   if (!regeneration) {
     const bubble = addBubble('user', Date.now());
     bubble.body.textContent = text;
     showMessageImages(bubble.body, images);
-    addMessageActions(bubble, { content: text });
+    addMessageActions(bubble, sentUser);
   }
   const temporary = [];
   const newAssistant = () => {
@@ -980,7 +1043,7 @@ async function send(text, regeneration, images = []) {
       body: JSON.stringify({ sessionId: conversation.id, text, compact, regenerateId: regeneration?.id, imageIds: images.map(image => image.id) }),
     });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-    if (!regeneration) { draftImages = []; paintDraftImages(); }
+    if (images === draftImages) { draftImages = []; paintDraftImages(); }
     if (compact) {
       compactSession = null;
       showCompactSelection();
@@ -1045,7 +1108,7 @@ async function send(text, regeneration, images = []) {
                 if (row?.speaker) bubble.head.textContent = `${row.speaker} · ${fmtTime(row.at)}`;
                 bubble.body.dataset.raw = text;
                 renderBody(bubble.body, text);
-                addMessageActions(bubble, row ?? { content: text }, !!row);
+                addMessageActions(bubble, row ?? { content: text }, sentUser);
               })
               .catch(() => renderBody(bubble.body, bubble.body.dataset.raw || ''));
           }
@@ -1093,16 +1156,20 @@ async function searchArchive(more = false) {
   const box = $('#results');
   if (!more) {
     clearSearch();
-    const q = $('#searchq').value.trim();
+    const q = activeChip ? '' : $('#searchq').value.trim();
     const from = $('#search-from').value;
     const to = $('#search-to').value;
     const conversation = $('#search-conversation').value;
     const counterpart = $('#search-counterpart').value.trim();
-    if (!q && !from && !to && !conversation && !counterpart && !($('#search-current').checked && selected)) {
+    if (!activeChip && !q && !from && !to && !conversation && !counterpart && !($('#search-current').checked && selected)) {
       box.textContent = '输入关键词，或选择日期、对话和对方。';
       return;
     }
     const params = new URLSearchParams({ q, from, to, limit: String(pageSize), layer: searchLayer });
+    if (activeChip) {
+      params.set('chip', activeChip.kind);
+      params.set('key', activeChip.key);
+    }
     if (conversation) params.set('conversation_number', conversation);
     if (counterpart) params.set('counterpart', counterpart);
     if ($('#search-current').checked && selected) params.set('sessionId', selected.id);
@@ -1138,7 +1205,7 @@ function archiveHitButton(hit) {
   item.textContent = [conversation && String(conversation.number), role, hit.at !== null && fmtTime(hit.at), hit.snippet].filter(Boolean).join(' · ');
   item.addEventListener('click', async () => {
     await ({ t: openTopicDetail, s: openSummaryDetail, m: openDetail })[hit.kind](hit.id);
-    if (item.closest('#label-tree')) $('#detail').scrollIntoView({ block: 'nearest' });
+    if (item.closest('#label-tree, #tag-results')) $('#detail').scrollIntoView({ block: 'nearest' });
   });
   return item;
 }
@@ -1155,10 +1222,10 @@ function treeBranch(title) {
 }
 
 async function openImportedText(path) {
-  const { content, at, dateSource } = await requestJSON('/api/text-file?' + new URLSearchParams({ path }));
+  const { content, brief } = await requestJSON('/api/text-file?' + new URLSearchParams({ path }));
   relationPanel.hidden = true;
   $('#detailterms').hidden = true;
-  $('#detailmeta').textContent = [path, dateSource === 'original' ? '原文时间' : '文件修改时间', fmtTime(at)].join(' · ');
+  $('#detailmeta').textContent = [path, brief].join(' · ');
   $('#detailbody').textContent = content;
   if ($('#side').hidden) setPane('side', true);
   showArchiveDetail();
@@ -1354,7 +1421,6 @@ function appendLabelDetails(contents, node, kind, prioritizeLinks = false) {
 }
 
 let personalTermCatalog = [];
-let classicLinkCatalog;
 let linkFormSequence = 0;
 function personalLinkPanel(term) {
   const panel = document.createElement('details');
@@ -1434,13 +1500,11 @@ function personalLinkPanel(term) {
     termInput.value = classic ? '通用 · ' + targetName : targetName;
     choices.append(...terms.map(other => new Option(other.name)));
     editor.append(choices);
-    classicLinkCatalog ??= requestJSON('/api/classification?all=1').then(data => data.nodes.map(node => ({
-      id: node.id, name: '通用 · ' + node.path,
-    }))).catch(() => { classicLinkCatalog = undefined; return []; });
-    void classicLinkCatalog.then(nodes => {
+    void loadClassicCatalog().then(catalog => {
+      const nodes = catalog.map(node => ({ id: node.id, name: '通用 · ' + node.path }));
       terms.push(...nodes);
       choices.append(...nodes.map(node => new Option(node.name)));
-    });
+    }).catch(() => { statusEl.textContent = '通用分类加载失败，请重试'; });
 
     function field(label, input) {
       const wrapper = document.createElement('label');
@@ -1592,6 +1656,7 @@ for (const button of document.querySelectorAll('[data-side-view]')) {
     if (button.dataset.sideView === 'label-tree') void loadLabelTree();
     else {
       treeRequest++;
+      void loadKeywords();
       disposeTreeDiagram?.();
       $('#side').classList.remove('tree-diagram-mode');
     }
@@ -1619,6 +1684,87 @@ for (const button of document.querySelectorAll('[data-tree-mode]')) {
   });
 }
 
+// 标签检索独立于三层档案搜索，保留命中节点的上级路径。
+let tagGroups = [];
+let tagLoad = 0;
+function renderTagSearch() {
+  const target = $('#tag-results');
+  const query = $('#tag-query').value.trim().normalize('NFKC').toLowerCase();
+  target.replaceChildren();
+  for (const { kind, title, nodes, index, byId } of tagGroups) {
+    const matches = new Set();
+    const ancestors = new Set();
+    if (query) {
+      for (const node of nodes) {
+        const fields = [node.name, node.id, ...(node.aliases ?? []), node.path?.replaceAll(' → ', '/')];
+        if (!fields.some(value => value?.normalize('NFKC').toLowerCase().includes(query.replaceAll(' → ', '/')))) continue;
+        matches.add(node.id);
+        let parent = byId.get(node.parentId);
+        while (parent && !ancestors.has(parent.id)) {
+          ancestors.add(parent.id);
+          parent = byId.get(parent.parentId);
+        }
+      }
+      if (!matches.size) continue;
+    }
+    const visible = node => !query || matches.has(node.id) || ancestors.has(node.id);
+    function entry(node, filtered) {
+      const { branch, contents } = treeBranch(node.name);
+      const summary = branch.querySelector('summary');
+      summary.title = node.path || node.name;
+      summary.classList.toggle('tag-match', matches.has(node.id));
+      const expand = () => {
+        const narrow = filtered && !matches.has(node.id);
+        for (const child of index.childrenOf(node)) {
+          if (!narrow || visible(child)) contents.append(entry(child, narrow));
+        }
+        appendLabelDetails(contents, node, kind);
+      };
+      if (filtered && ancestors.has(node.id) && !matches.has(node.id)) {
+        branch.open = true;
+        expand();
+      } else {
+        branch.addEventListener('toggle', () => {
+          if (branch.open && !contents.childElementCount) expand();
+        });
+      }
+      return branch;
+    }
+    const { branch, contents } = treeBranch(title + ' · ' + (query ? matches.size : nodes.length));
+    branch.open = !!query;
+    for (const root of index.roots.filter(visible)) contents.append(entry(root, !!query));
+    target.append(branch);
+  }
+  if (!target.children.length) target.textContent = '没有匹配的标签。';
+}
+
+async function loadTagSearch() {
+  const request = ++tagLoad;
+  tagGroups = [];
+  $('#tag-results').textContent = '正在读取标签…';
+  try {
+    const [{ terms }, classic] = await Promise.all([requestJSON('/api/personal-glossary'), loadClassicCatalog()]);
+    if (request !== tagLoad) return;
+    personalTermCatalog = terms;
+    tagGroups = [
+      { kind: 'personal', title: '个人标签', nodes: terms },
+      { kind: 'classic', title: '经典分类', nodes: classic },
+    ].map(group => ({ ...group, index: labelTreeIndex(group.nodes, false),
+      byId: new Map(group.nodes.map(node => [node.id, node])) }));
+    renderTagSearch();
+  } catch {
+    if (request === tagLoad) $('#tag-results').textContent = '读取标签失败，点击搜索重试。';
+  }
+}
+$('#tag-query').addEventListener('input', () => {
+  if (tagGroups.length) renderTagSearch();
+});
+$('#tag-form').addEventListener('submit', ev => {
+  ev.preventDefault();
+  if (tagGroups.length) renderTagSearch();
+  else void loadTagSearch();
+});
+
 $('#searchform').addEventListener('submit', ev => {
   ev.preventDefault();
   void searchArchive();
@@ -1627,65 +1773,108 @@ $('#search-more').addEventListener('click', () => searchArchive(true));
 $('#search-layers').addEventListener('click', ev => {
   const button = ev.target.closest('button[data-layer]');
   if (!button) return;
-  searchLayer = button.dataset.layer;
+  const tags = button.dataset.layer === 'tags';
   for (const tab of $('#search-layers').querySelectorAll('button')) tab.setAttribute('aria-pressed', String(tab === button));
+  $('#tag-search').hidden = !tags;
+  $('#layer-search').hidden = tags;
+  $('#detail').hidden = true;
+  if (tags) {
+    void loadTagSearch();
+    $('#tag-query').focus();
+    return;
+  }
+  if (searchLayer !== button.dataset.layer) {
+    if (activeChip) {
+      resetChip();
+      $('#searchq').value = '';
+    }
+    $('#keyword-kind').value = '';
+    $('#keyword-filter').value = '';
+  }
+  searchLayer = button.dataset.layer;
+  void loadKeywords();
   if ($('#searchq').value.trim() || $('#search-from').value || $('#search-to').value ||
       $('#search-conversation').value || $('#search-counterpart').value.trim() || $('#search-current').checked) void searchArchive();
   else clearSearch();
 });
 
-/* 关键词块（检索栏、L2 层按钮后面）：主题名+别名 chip；小输入框客户端筛选；
-   点词填进主搜索框并切到 L2 层搜——关键词本来就是主题词汇，L2 最直接。 */
+/* 点击按关联 ID 检索，手动编辑后恢复文本搜索。 */
 let keywords = [];
+let activeChip = null;
+let keywordRequest = 0;
+const kindNames = { classic: '经典分类', personal: '个人标签', keyword: '摘要关键词', topic: '主题名称' };
+
+function resetChip() {
+  activeChip = null;
+  $('#keyword-list .keyword[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+}
 
 function renderKeywords() {
   const list = $('#keyword-list');
   const filter = $('#keyword-filter').value.trim().toLowerCase();
-  const titles = new Map(conversations.map(convo => [convo.id, convo.title]));
+  const kind = $('#keyword-kind').value;
   list.replaceChildren();
-  const seen = new Set();
-  for (const topic of keywords) {
-    const where = topic.sessionId && titles.has(topic.sessionId) ? `对话：${titles.get(topic.sessionId)}` : '';
-    for (const term of [topic.name, ...topic.aliases]) {
-      const text = String(term).trim();
-      const lower = text.toLowerCase();
-      if (!lower || seen.has(lower)) continue;
-      if (filter && !lower.includes(filter) && !topic.name.toLowerCase().includes(filter)) continue;
-      seen.add(lower);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'keyword';
-      chip.textContent = text;
-      chip.title = where ? `${text} · ${where}` : text;
-      chip.addEventListener('click', () => {
-        $('#searchq').value = text;
-        searchLayer = 'l2';
-        for (const tab of $('#search-layers').querySelectorAll('button')) {
-          tab.setAttribute('aria-pressed', String(tab.dataset.layer === searchLayer));
-        }
-        void searchArchive();
-      });
-      list.append(chip);
-    }
+  list.hidden = !kind;
+  $('#keyword-filter').hidden = !kind;
+  if (!kind) return;
+  for (const row of keywords) {
+    if (kind && row.kind !== kind) continue;
+    if (filter && !row.name.toLowerCase().includes(filter)) continue;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'keyword';
+    chip.dataset.kind = row.kind;
+    chip.textContent = row.kind === 'classic' ? row.name.split(' → ').at(-1) : row.name;
+    chip.title = kindNames[row.kind] + ' · ' + row.name;
+    chip.setAttribute('aria-pressed', String(activeChip?.kind === row.kind && activeChip.key === row.key));
+    chip.addEventListener('click', () => {
+      resetChip();
+      activeChip = row;
+      chip.setAttribute('aria-pressed', 'true');
+      $('#searchq').value = chip.textContent;
+      void searchArchive();
+    });
+    list.append(chip);
   }
-  if (!list.children.length) {
-    const empty = document.createElement('p');
-    empty.className = 'keyword-empty';
-    empty.textContent = filter ? '没有匹配的关键词。' : '还没有关键词；整理主题后出现。';
-    list.append(empty);
-  }
+  if (!list.children.length) list.textContent = filter ? '没有匹配的标签。' : '本层暂无标签。';
 }
 
 async function loadKeywords() {
+  const request = ++keywordRequest;
+  const list = $('#keyword-list');
+  const selector = $('#keyword-kind');
+  const kinds = searchLayer === 'l0' ? [] : [searchLayer === 'l1' ? 'keyword' : 'topic'];
+  const current = selector.value;
+  selector.replaceChildren(...(kinds.length ? [] : [new Option('直接搜原文', '')]),
+    ...[...kinds, 'personal', 'classic'].map(k => new Option(kindNames[k], k)));
+  selector.value = current;
+  if (selector.selectedIndex < 0) selector.selectedIndex = 0;
+  keywords = [];
+  list.hidden = !selector.value;
+  $('#keyword-filter').hidden = !selector.value;
+  list.textContent = '正在读取标签…';
+  list.scrollTop = 0;
   try {
-    keywords = await requestJSON('/api/keywords');
+    const rows = await requestJSON('/api/keywords?layer=' + searchLayer);
+    if (request !== keywordRequest) return;
+    keywords = rows;
+    renderKeywords();
   } catch {
-    keywords = [];
+    if (request === keywordRequest) list.textContent = '读取标签失败，请重新选择层级。';
   }
-  renderKeywords();
 }
 
+$('#searchq').addEventListener('input', resetChip);
 $('#keyword-filter').addEventListener('input', renderKeywords);
+$('#keyword-kind').addEventListener('change', () => {
+  $('#keyword-filter').value = '';
+  if (activeChip) {
+    resetChip();
+    $('#searchq').value = '';
+    clearSearch();
+  }
+  renderKeywords();
+});
 loadKeywords();
 
 $('#search-current').addEventListener('change', ev => {
@@ -1727,7 +1916,7 @@ async function saveConversation(change, id = selected?.id) {
   if (!id || savingConversation) return false;
   savingConversation = true;
   const fields = ['#conversation-title', '#conversation-counterpart', '#save-conversation-identity',
-    '#conversation-searchable', '#conversation-memory-search'].map($);
+    '#conversation-searchable', '#conversation-memory-search', '#conversation-web-search', '#memory-strength'].map($);
   for (const field of fields) field.disabled = true;
   renderConversations();
   try {
@@ -1735,21 +1924,23 @@ async function saveConversation(change, id = selected?.id) {
     conversations = conversations.map(item => item.id === row.id ? row : item);
     if (selected?.id === row.id) {
       selected = row;
-      if ('participates' in change) clearSearch();
+      if ('participates' in change) { clearSearch(); void loadKeywords(); }
       if ('title' in change) showConversationTitle(row.title);
     }
-    statusEl.textContent = 'title' in change ? '已保存标题和对方' : '已更新记忆设置';
+    statusEl.textContent = 'title' in change ? '已保存标题和对方' : '已更新对话工具';
     return true;
   } catch (error) {
     if (selected) {
       $('#conversation-searchable').checked = !!selected.searchable;
       $('#conversation-memory-search').checked = !!selected.memorySearch;
+      $('#conversation-web-search').checked = !!selected.webSearch;
     }
     statusEl.textContent = '保存失败：' + error.message;
     return false;
   } finally {
     savingConversation = false;
     for (const field of fields) field.disabled = false;
+    renderMemoryStrength(selected?.memoryStrength);
     renderConversations();
   }
 }
@@ -1770,6 +1961,40 @@ function openConversationEdit(convo) {
   conversationEdit.showModal();
 }
 
+$('#delete-conversation').addEventListener('click', async () => {
+  const row = conversations.find(c => c.id === conversationEdit.dataset.id);
+  if (!row || savingConversation || streaming || readOnly) return;
+  const branches = row.branches ? `及其 ${row.branches} 个分支` : '';
+  if (!window.confirm(`确定删除 #${row.number}「${row.title}」${branches}？\n\n将删除对话原文、图片、摘要、主题和相关标注。共享标签和独立文档保留。此操作无法撤销。`)) return;
+  savingConversation = true;
+  const controls = [...conversationEdit.querySelectorAll('button')].filter(b => !b.disabled);
+  controls.forEach(b => b.disabled = true);
+  conversationEditError.hidden = true;
+  try {
+    const res = await fetch('/api/sessions', { method: 'DELETE', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...row, confirm: true }) });
+    const result = await res.json();
+    if (!res.ok || result.deleted !== row.id) throw new Error(result.error || '删除失败');
+    if (result.leftovers) window.alert(`对话已删除，有 ${result.leftovers} 个图片文件未能清理。`);
+    conversations = conversations.filter(c => c.id !== row.id);
+    conversationEdit.close();
+    if (selected?.id === row.id) {
+      const url = new URL(location.href);
+      url.searchParams.delete('chat');
+      location.replace(url.href);
+    } else {
+      clearSearch();
+      renderConversations();
+    }
+  } catch (err) {
+    conversationEditError.textContent = err.message;
+    conversationEditError.hidden = false;
+  } finally {
+    savingConversation = false;
+    controls.forEach(b => b.disabled = false);
+    renderConversations();
+  }
+});
 cancelConversationEdit.addEventListener('click', () => conversationEdit.close());
 conversationEdit.addEventListener('cancel', ev => { if (savingConversation) ev.preventDefault(); });
 conversationEdit.addEventListener('close', () => {
@@ -1792,6 +2017,9 @@ $('#conversation-settings').addEventListener('submit', async ev => {
 });
 $('#conversation-searchable').addEventListener('change', ev => {
   void saveConversation({ participates: ev.target.checked });
+});
+$('#conversation-web-search').addEventListener('change', ev => {
+  void saveConversation({ webSearch: ev.target.checked });
 });
 $('#conversation-memory-search').addEventListener('change', ev => {
   void saveConversation({ memorySearch: ev.target.checked });
@@ -1819,6 +2047,7 @@ $('#summarize-conversation').addEventListener('click', async ev => {
     showStatus('整理失败：' + error.message);
   } finally {
     summarizingConversation = undefined;
+    void loadKeywords();
     button.disabled = false;
   }
 });

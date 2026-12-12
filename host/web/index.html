@@ -20,7 +20,7 @@
       <div id="metrics-body">生成回复后显示本轮上下文和推理速度。</div>
     </div>
   </details>
-  <h1>Asterlogue</h1>
+  <h1>星轨 <span>AsterLogue</span></h1>
   <details id="workspace-settings" class="header-menu">
     <summary class="pane-toggle" title="压缩阈值、API 和系统提示词">设置</summary>
     <form id="workspace-settings-form" class="header-popover settings-panel">
@@ -112,7 +112,14 @@
         <details id="composer-tools">
           <summary class="composer-icon" title="对话工具" aria-label="对话工具"><span class="hammer-icon" aria-hidden="true"></span></summary>
           <div class="composer-tools-menu">
+            <label class="search-toggle" title="允许模型用百度、Bing、360 搜索和 CSDN 搜索公开资料并阅读网页"><input id="conversation-web-search" type="checkbox" disabled> 联网搜索</label>
             <label class="search-toggle" title="聊天时检索已归档的记忆"><input id="conversation-memory-search" type="checkbox" disabled> 搜索记忆</label>
+            <div class="memory-level">
+              <label for="memory-strength">查档强度</label>
+              <input type="range" id="memory-strength" min="0" max="3" step="1" value="1" disabled aria-describedby="memory-hint">
+              <div class="memory-stops" aria-hidden="true"><span>低</span><span>默认</span><span>高</span><span>超高</span></div>
+              <small id="memory-hint"></small>
+            </div>
             <label class="search-toggle" title="这段对话加入记忆检索范围，新回合自动整理"><input id="conversation-searchable" type="checkbox" disabled> 参与记忆</label>
           </div>
         </details>
@@ -132,13 +139,23 @@
       <button type="button" data-layer="l0" aria-pressed="true">L0 原文</button>
       <button type="button" data-layer="l1" aria-pressed="false">L1 摘要</button>
       <button type="button" data-layer="l2" aria-pressed="false">L2 主题</button>
+      <button type="button" data-layer="tags" aria-pressed="false">标签</button>
     </div>
+    <section id="tag-search" aria-label="标签检索" hidden>
+      <form id="tag-form" class="search-keywords">
+        <input id="tag-query" type="search" aria-label="搜索标签" placeholder="标签名、别名或分类路径">
+        <button type="submit">搜索</button>
+      </form>
+      <div id="tag-results" aria-live="polite"></div>
+    </section>
+    <div id="layer-search">
     <div id="keyword-panel">
       <div class="keyword-head">
-        <h3>关键词</h3>
-        <input id="keyword-filter" type="search" aria-label="筛选关键词" placeholder="筛选…">
+        <h3>筛选</h3>
+        <select id="keyword-kind" aria-label="标签类型"></select>
+        <input id="keyword-filter" type="search" aria-label="筛选标签和关键词" placeholder="筛选…">
       </div>
-      <div id="keyword-list" aria-label="主题关键词"></div>
+      <div id="keyword-list" aria-label="本层标签和关键词"></div>
     </div>
     <form id="searchform">
       <div class="search-keywords">
@@ -158,6 +175,7 @@
     </form>
     <div id="results"></div>
     <button id="search-more" type="button" hidden>加载更多</button>
+    </div>
     </section>
     <section id="label-tree" aria-label="标签树" hidden>
       <div class="sidebar-views" role="group" aria-label="标签分类">
@@ -194,6 +212,7 @@
     <label>对方 <input id="conversation-counterpart" maxlength="80"></label>
     <p id="conversation-edit-error" role="alert" hidden></p>
     <div class="conversation-edit-actions">
+      <button type="button" id="delete-conversation">删除对话</button>
       <button id="cancel-conversation-edit" type="button">取消</button>
       <button id="save-conversation-identity" type="submit">保存</button>
     </div>

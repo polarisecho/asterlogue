@@ -1,12 +1,18 @@
 {
   "name": "asterlogue",
-  "version": "0.0.1-beta.1",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node src/server.ts",
     "mock": "node mock/mock-openai.ts",
-    "test": "node test/e2e.ts && node test/knowledge-map.ts"
+    "test": "node test/document-brief.ts && node test/web-search.ts && node test/e2e.ts && node test/knowledge-map.ts"
+  },
+  "dependencies": {
+    "cheerio": "1.2.0",
+    "open-websearch": "2.2.0"
   }
 }

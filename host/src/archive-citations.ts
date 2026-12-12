@@ -15,7 +15,7 @@ export function indexProse(value: string): string {
 }
 
 export function directQuotedUserSources(db: DatabaseSync, texts: string[], exclude: string[]) {
-  const found = new Map<string, { id: string; content: string }>();
+  const found = new Map<string, { id: string; content: string; at: number }>();
   const seen = new Set(exclude);
   for (const text of texts) {
     for (const match of text.matchAll(/\[(?:m|e):([a-f0-9-]{8,36})\]/gi)) {
@@ -25,7 +25,7 @@ export function directQuotedUserSources(db: DatabaseSync, texts: string[], exclu
       const row = getMessage(db, id);
       if (!row || row.kind !== 'msg' || row.role !== 'user' || !sessionSearchable(db, row.session_id)) continue;
       // Nested markers are removed from the context excerpt. The stored original is untouched.
-      found.set(id, { id, content: row.content.replace(sourceMarker, '').slice(0, 480) });
+      found.set(id, { id, at: row.at, content: row.content.replace(sourceMarker, '').slice(0, 480) });
       if (found.size === 5) return [...found.values()];
     }
   }

@@ -21,6 +21,7 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { startMock } from '../mock/mock-openai.ts';
+import { sourceTime } from '../src/archive-time.ts';
 import { archiveQuery } from '../src/archive-query.ts';
 import { retryFailedSummary, start } from '../src/server.ts';
 import { addMessage, addPendingSummary, addPersonalTerm, addRoundSummary, getMessage, linkTopic, linkTopicLabel, listClassicNodes, open, replayRows, resolvePersonalTerm, search, searchSummaries, searchTopics, expandNodeSelection, fixClassificationSeed, seedClassicTree, upsertTopic } from '../src/db.ts';
@@ -171,7 +172,7 @@ check('b 召回仍能命中近期窗口之外的本会话原文', !!bRecall && b
 /* ── g) M2a：项目系统提示与 L1 每轮小摘要 ── */
 /* m0 的启动摘要请求也在 captured 里，取第一条聊天请求（末尾是 a 的提问）。 */
 const gMsgs = mock.all().find(r => r.messages[r.messages.length - 1]?.role === 'user' && r.messages[r.messages.length - 1]?.content === '示例城在哪里设定过的？')?.messages ?? [];
-check('g 项目系统提示在固定指令区', (gMsgs[0]?.content ?? '').includes('You are Asterlogue'));
+check('g 项目系统提示在固定指令区', (gMsgs[0]?.content ?? '').includes('星轨 AsterLogue'));
 /* 摘要已改后台排队（聊天不等整理），轮询等落库。 */
 let sums: { id: string; text: string; keywords: string; source_ids: string; at: number; src_at: number | null }[] = [];
 for (let i = 0; i < 30; i++) {
@@ -200,7 +201,7 @@ for (let i = 0; i < 60; i++) {
   if (!pend.n) break;
   await new Promise(r => setTimeout(r, 100));
 }
-const spCount = (): number => mock.all().filter(r => String(r.messages[0]?.content ?? '').includes('只执行单次回合整理')).length;
+const spCount = (): number => mock.all().filter(r => String(r.messages.at(-2)?.content ?? '').startsWith('只执行单次回合整理')).length;
 const spTerm = addPersonalTerm(db, '署名归属回归', ['署名归属别名'], '讨论作品如何署名时使用');
 const spPrior = addMessage(db, 'sp-sess', 'user', '此前聊过哲学和人格同一性。');
 const spPriorReply = addMessage(db, 'sp-sess', 'assistant', '不应进入前文窗口的助手完整原话');
@@ -230,9 +231,22 @@ for (let i = 0; i < 40; i++) {
 check('sp 一次整理请求即 done', spRow?.status === 'done', JSON.stringify(spRow));
 check('sp 完成的新回合只消耗一次整理请求', spCount() - spBefore === 1, `delta=${spCount() - spBefore}`);
 /* 请求内容：常驻输入带本轮原话 ID、可复用主题目录、经典词表（只含经典）、个人分类节点与个人短词表。 */
-const spReq = mock.all().filter(r => String(r.messages[0]?.content ?? '').includes('只执行单次回合整理')).at(-1);
-const spPayload = JSON.parse(String(spReq?.messages?.[1]?.content ?? '{}')) as
+const spReq = mock.all().filter(r => String(r.messages.at(-2)?.content ?? '').startsWith('只执行单次回合整理')).at(-1);
+const answeredReq = mock.all()[mock.all().indexOf(spReq!) - 1];
+check('即时整理沿用实际请求、工具和回答', !!answeredReq && spReq?.messages.at(-3)?.role === 'assistant' &&
+  JSON.stringify(spReq.messages.slice(0,-3)) === JSON.stringify(answeredReq.messages) &&
+  JSON.stringify(spReq.tools) === JSON.stringify(answeredReq.tools));
+const spPayload = JSON.parse(String(spReq?.messages?.at(-1)?.content ?? '{}')) as
   { messages?: { id: string }[]; previous_turns?: { id: string; round_summary?: string }[]; following_user?: { id: string }[]; existing_topics?: unknown[]; classic_nodes?: { id: string }[]; personal_nodes?: { id: string }[]; personal_terms?: { id?: string; name: string; aliases?: string[] }[] };
+const datedPayload = JSON.parse(String(spReq?.messages.at(-1).content));
+const midnight = sourceTime(Date.parse('2025-12-31T16:00:01Z'), '昨天、今天和明天');
+check('按北京时间跨年换算，不给模糊时间强加日期', midnight.spoken_at === '2026-01-01 00:00:01' &&
+  midnight.relative_dates?.昨天 === '2025-12-31' && midnight.relative_dates?.今天 === '2026-01-01' &&
+  midnight.relative_dates?.明天 === '2026-01-02' && !sourceTime(spClock, '这两天').relative_dates &&
+  sourceTime(null, '今天').spoken_at === null);
+check('整理模型按每条原话读取发言时间', String(spReq?.messages.at(-2)?.content).includes('禁止按整理时间推算') &&
+  [...datedPayload.messages, ...datedPayload.previous_turns, ...datedPayload.following_user]
+    .every(row => row.spoken_at === sourceTime(getMessage(db, row.id)!.at, row.content).spoken_at));
 check('sp 输入含原话 ID、主题目录、经典词表与个人词表',
   (spPayload.messages ?? []).every(m => !!m.id) && Array.isArray(spPayload.existing_topics) &&
   (spPayload.classic_nodes ?? []).length > 0 && Array.isArray(spPayload.personal_terms));
@@ -606,9 +620,16 @@ const recent = await fetch(`http://127.0.0.1:${srv.port}/api/recent?sessionId=${
 check('q 最近消息按原文顺序，时间范围仍来自原始时间', recent.map(r => r.id).join() === [qUser.id, qAnswer.id].join() &&
   (await fetch(listUrl, { headers: { connection: 'close' } }).then(r => r.json())).find((row: { id: string }) => row.id === first.id)?.firstAt === qUser.at - 3);
 /* 个人短词按当前问题匹配，工具再按需读说明。 */
+check('默认查档强度及自动整理提示', String(msgs[0].content).includes('查档强度为默认') && String(msgs[0].content).includes('自动在后台整理'));
+for (const memoryStrength of [0, 1, 2, 3]) {
+  const response = await sessionRequest('PATCH', { id: first.id, memoryStrength });
+  check('查档强度保存 ' + memoryStrength, response.ok && (await response.json()).memoryStrength === memoryStrength);
+}
+check('拒绝越界查档强度', (await sessionRequest('PATCH', { id: first.id, memoryStrength: 4 })).status === 400);
 const ptTerm = addPersonalTerm(db, '回声母题测试词', ['回声别名'], '用法说明：仅用于写作线索归属');
 await chat(first.id, 'arkqpt 回声别名');
 const ptReq = mock.all().filter(r => r.tools?.length).at(-1);
+check('超高档提示传入模型', String(ptReq?.messages[0].content).includes('查档强度为超高'));
 const ptMsg = String((ptReq?.messages ?? []).find((m: { role: string; content?: string }) => m.role === 'system' && String(m.content).includes('<recall>'))?.content ?? '');
 check('q 只注入问题匹配的个人词名，按别名可匹配',
   ptMsg.includes('<personal_terms>') && ptMsg.includes('回声母题测试词') &&
@@ -635,9 +656,12 @@ const offReq = mock.all().slice(offBefore).find(r => {
   const last = r.messages.at(-1);
   return last?.role === 'user' && last.content === 'arkqpt-off 回声别名';
 });
+check('关闭查档不引导调用，关闭参与不承诺整理', String(offReq?.messages[0].content).includes('未开启自动整理') &&
+  !String(offReq?.messages[0].content).includes('查档强度为'));
 check('q 关闭档案检索的会话不注入个人短词', !!offChat.done && !!offReq && !offReq.tools?.length &&
   !offReq.messages.some(m => String(m.content).includes('<personal_terms>')));
 await sessionRequest('PATCH', { id: first.id, searchable: true });
+check('重新勾选保留查档档位', (await (await sessionRequest('PATCH', { id: first.id, memorySearch: true })).json()).memoryStrength === 3);
 check('q 重新开启后可搜回原文', (await query('arkqunique'))[0]?.id === qUser.id);
 
 const datedRows = ['2026-04-13T23:59:59.999+08:00', '2026-04-14T00:00:00+08:00', '2026-04-16T23:59:59.999+08:00', '2026-04-17T00:00:00+08:00']
@@ -646,9 +670,23 @@ const datedRows = ['2026-04-13T23:59:59.999+08:00', '2026-04-14T00:00:00+08:00',
     db.prepare('UPDATE messages SET at = ? WHERE id = ?').run(Date.parse(when), msg.id);
     return msg.id;
   });
-addRoundSummary(db, first.id, { text: 'beijingtest L1', keywords: [], sourceIds: [datedRows[1]], srcAt: Date.parse('2026-04-14T00:00:00+08:00') });
-const matchTopic = upsertTopic(db, 'beijingtest L2', [], '', first.id);
+addRoundSummary(db, first.id, { text: 'beijingtest L1', keywords: ['分层测试词'], sourceIds: [datedRows[1]], srcAt: Date.parse('2026-04-14T00:00:00+08:00') });
+const matchTopic = upsertTopic(db, 'beijingtest L2', ['隐藏别名测试'], '', first.id);
 linkTopic(db, matchTopic.id, 'l0', datedRows[2], '', '');
+const chipNode = listClassicNodes(db)[0].id;
+linkTopicLabel(db, matchTopic.id, 'classic', chipNode, 2, '');
+const archiveGet = async (path: string) => (await fetch(`http://127.0.0.1:${srv.port}/api/${path}`,
+  { headers: { connection: 'close' } })).json() as Promise<{ id: string; kind: string; key: string }[]>;
+for (const layer of ['l0', 'l1', 'l2']) {
+  const chips = await archiveGet('keywords?layer=' + layer);
+  check('分层列表 ' + layer, !chips.some(c => c.key === '隐藏别名测试') &&
+    chips.some(c => c.key === '分层测试词') === (layer === 'l1') &&
+    chips.some(c => c.key === 'beijingtest L2') === (layer === 'l2'));
+  const args = layer === 'l1' ? { chip: 'keyword', key: '分层测试词' } : { chip: 'classic', key: chipNode };
+  const hits = await archiveGet('search?' + new URLSearchParams({ layer, sessionId: first.id, ...args }));
+  check('点选后留在 ' + layer, hits.length === 1 && hits[0].kind === (layer === 'l0' ? 'm' : layer === 'l1' ? 's' : 't'));
+}
+check('仍可搜索主题别名', (await archiveGet('search?layer=l2&q=隐藏别名测试')).some(h => h.id === matchTopic.id));
 const dateSearch = (layer: string, q = '') => fetch(`http://127.0.0.1:${srv.port}/api/search?` +
   new URLSearchParams({ q, layer, from: '2026-04-14', to: '2026-04-16', sessionId: first.id }),
 { headers: { connection: 'close' } }).then(r => r.json()) as Promise<{ id: string; kind: string }[]>;

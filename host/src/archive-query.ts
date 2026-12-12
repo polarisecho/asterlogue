@@ -4,6 +4,7 @@ export interface ArchiveFilters {
   from?: number;
   until?: number;
   offset?: number;
+  targetIds?: string[];
 }
 
 export function archiveScope(query: string) {

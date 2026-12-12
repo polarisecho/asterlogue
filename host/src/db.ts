@@ -45,6 +45,8 @@ export function open(path: string): DatabaseSync {
   if (!sessionCols.has('number')) db.exec('ALTER TABLE sessions ADD COLUMN number INTEGER');
   if (!sessionCols.has('counterpart')) db.exec("ALTER TABLE sessions ADD COLUMN counterpart TEXT NOT NULL DEFAULT ''");
   if (!sessionCols.has('searchable')) db.exec('ALTER TABLE sessions ADD COLUMN searchable INTEGER NOT NULL DEFAULT 1');
+  if (!sessionCols.has('memory_strength')) db.exec('ALTER TABLE sessions ADD COLUMN memory_strength INTEGER NOT NULL DEFAULT 1 CHECK(memory_strength BETWEEN 0 AND 3)');
+  if (!sessionCols.has('web_search')) db.exec('ALTER TABLE sessions ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0');
   if (!sessionCols.has('memory_search')) {
     db.exec('ALTER TABLE sessions ADD COLUMN memory_search INTEGER NOT NULL DEFAULT 1; UPDATE sessions SET memory_search = searchable');
   }
@@ -198,18 +200,70 @@ export function ensureSession(d: DatabaseSync, id: string, title?: string): void
 }
 
 export function listSessions(d: DatabaseSync, id?: string) {
+  // Read-only snapshots may predate the web search toggle.
+  const hasParent = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='archive_parent'").get();
+  const hasStrength = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='memory_strength'").get();
+  const hasWebSearch = d.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='web_search'").get();
   return d.prepare(`SELECT s.id, s.number, s.title, s.counterpart, s.searchable, s.memory_search AS memorySearch,
+    ${hasStrength ? 's.memory_strength' : '1'} AS memoryStrength,
+    ${hasWebSearch ? 's.web_search' : '0'} AS webSearch,
+    ${hasParent ? '(SELECT count(*) FROM sessions branch WHERE branch.archive_parent = s.id)' : '0'} AS branches,
     s.created_at AS createdAt, min(m.at) AS firstAt, max(m.at) AS lastAt
     FROM sessions s LEFT JOIN messages m ON m.session_id = s.id AND m.kind = 'msg'
     WHERE s.number IS NOT NULL AND (? IS NULL OR s.id = ?)
     GROUP BY s.id ORDER BY s.number`).all(id ?? null, id ?? null);
 }
 
+// 编号仅用于展示。按不可变 ID 删除，隐藏的导入分支归属同一个对话。
+export function deleteConversation(d: DatabaseSync, expected: Record<string, unknown>) {
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const row = listSessions(d, String(expected.id))[0];
+    if (!row || ['id','number','title','lastAt','branches'].some(k => row[k] !== expected[k])) {
+      d.exec('ROLLBACK');
+      return null;
+    }
+    d.exec('CREATE TEMP TABLE removing_sessions (id TEXT PRIMARY KEY)');
+    d.prepare('INSERT INTO removing_sessions SELECT id FROM sessions WHERE id=? OR archive_parent=?').run(row.id, row.id);
+    const s = '(SELECT id FROM removing_sessions)';
+    const m = '(SELECT id FROM messages WHERE session_id IN ' + s + ')';
+    const r = '(SELECT id FROM round_summaries WHERE session_id IN ' + s + ')';
+    const t = '(SELECT id FROM topics WHERE session_id IN ' + s + ')';
+    const images = d.prepare('SELECT id,mime FROM chat_images WHERE session_id IN ' + s).all() as {id:string; mime:string}[];
+    const has = (name:string) => d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    if (has('import_session')) {
+      const ids = '(SELECT id FROM import_session WHERE session_id IN ' + s + ')';
+      for (const table of ['import_node','import_attachment']) if (has(table)) d.exec('DELETE FROM ' + table + ' WHERE source_id IN ' + ids);
+      d.exec('DELETE FROM import_session WHERE session_id IN ' + s);
+    }
+    if (has('reply_regenerations')) d.exec('DELETE FROM reply_regenerations WHERE reply_id IN ' + m);
+    d.exec(`
+      DELETE FROM special_marks WHERE src IN ${r} OR message_id IN ${m};
+      DELETE FROM topic_relations WHERE src IN ${r} OR topic_id IN ${t} OR message_id IN ${m} OR target_message_id IN ${m};
+      DELETE FROM topic_links WHERE topic_id IN ${t} OR src IN ${r}
+        OR (kind='l0' AND target_id IN ${m}) OR (kind='l1' AND target_id IN ${r});
+      DELETE FROM topic_labels WHERE topic_id IN ${t} OR src IN ${r};
+      DELETE FROM personal_term_links WHERE evidence_id IN ${m};
+      DELETE FROM chat_images WHERE session_id IN ${s};
+      DELETE FROM topics WHERE session_id IN ${s};
+      DELETE FROM round_summaries WHERE session_id IN ${s};
+      DELETE FROM messages WHERE session_id IN ${s};
+      CREATE TABLE IF NOT EXISTS deleted_session_numbers(number INTEGER PRIMARY KEY);
+      INSERT OR IGNORE INTO deleted_session_numbers SELECT number FROM sessions WHERE id IN ${s} AND number IS NOT NULL;
+      DELETE FROM sessions WHERE id IN ${s};
+      DROP TABLE removing_sessions;
+      COMMIT;`);
+    return images;
+  } catch (err) { d.exec('ROLLBACK'); throw err; }
+}
+
 export function createSession(d: DatabaseSync, title: string, counterpart: string) {
   const id = randomUUID();
+  const lastDeleted = d.prepare("SELECT 1 FROM sqlite_master WHERE name='deleted_session_numbers'").get()
+    ? d.prepare('SELECT max(number) n FROM deleted_session_numbers').get()?.n ?? 0 : 0;
   d.prepare(`INSERT INTO sessions (id, title, created_at, number, counterpart)
-    SELECT ?, ?, ?, max(100, coalesce(max(number), 100)) + 1, ? FROM sessions WHERE number >= 101`)
-    .run(id, title, Date.now(), counterpart);
+    SELECT ?, ?, ?, max(100, ?, coalesce(max(number), 100)) + 1, ? FROM sessions WHERE number >= 101`)
+    .run(id, title, Date.now(), lastDeleted, counterpart);
   return listSessions(d, id)[0];
 }
 
@@ -218,6 +272,17 @@ export function sessionSearchable(d: DatabaseSync, id: string): boolean {
     FROM sessions s LEFT JOIN sessions parent ON parent.id = s.archive_parent WHERE s.id = ?`)
     .get(id) as { enabled: number } | undefined;
   return row?.enabled !== 0;
+}
+
+export function sessionWebSearch(d: DatabaseSync, id: string): boolean {
+  return d.prepare(`SELECT coalesce(parent.web_search, s.web_search) AS enabled
+    FROM sessions s LEFT JOIN sessions parent ON parent.id = s.archive_parent WHERE s.id = ?`).get(id)?.enabled === 1;
+}
+
+export function sessionMemoryStrength(d: DatabaseSync, id: string): number {
+  const row = d.prepare(`SELECT coalesce(parent.memory_strength, s.memory_strength) AS strength
+    FROM sessions s LEFT JOIN sessions parent ON parent.id = s.archive_parent WHERE s.id = ?`).get(id);
+  return Number(row?.strength ?? 1);
 }
 
 export function sessionMemorySearch(d: DatabaseSync, id: string): boolean {
@@ -333,6 +398,31 @@ export interface Hit {
 
 /* 全档案（或指定会话）BM25，再做相对截断：保留 score >= maxScore * ratio 的命中。
    注意：ratio 只是排序后的筛选，不能判断「有没有可靠命中」（见 REVIEW.md）。 */
+/* 标签只沿同一来源的证据传递，防止同名主题跨轮串标。 */
+export function archiveChips(d: DatabaseSync, layer: string, selection?: { kind: string; key: string }) {
+  const target = layer === 'l0' ? "messages x ON x.id = l.target_id AND x.kind = 'msg' AND x.status <> 'interrupted' AND l.kind = 'l0'"
+    : "round_summaries x ON x.id = l.target_id AND x.status = 'done' AND l.kind = 'l1'";
+  const source = layer === 'l2' ? 'topic_labels a JOIN topics x ON x.id = a.topic_id'
+    : `topic_labels a JOIN topic_links l ON l.topic_id = a.topic_id AND l.src = a.src
+    JOIN ${target} JOIN topics t ON t.id = a.topic_id AND t.session_id = x.session_id`;
+  const visible = `JOIN sessions s ON s.id = x.session_id LEFT JOIN sessions parent ON parent.id = s.archive_parent
+    WHERE coalesce(parent.searchable, s.searchable) = 1`;
+  const labels = `SELECT a.label_kind AS kind, a.label_id AS key, coalesce(p.name, n.path) AS name,
+    a.at AS recent, x.id AS target FROM ${source}
+    LEFT JOIN personal_terms p ON a.label_kind = 'personal' AND p.id = a.label_id
+    LEFT JOIN classic_nodes n ON n.id = a.label_id
+    ${visible} AND coalesce(p.name, n.path) IS NOT NULL`;
+  const terms = layer === 'l0' ? '' : layer === 'l1'
+    ? `UNION ALL SELECT 'keyword', trim(j.value), trim(j.value), x.at, x.id
+       FROM round_summaries x, json_each(x.keywords) j ${visible}
+       AND x.status = 'done' AND trim(j.value) <> ''`
+    : `UNION ALL SELECT 'topic', x.name, x.name, x.at, x.id FROM topics x ${visible}`;
+  const sql = `WITH chips AS (${labels} ${terms})`;
+  if (selection) return d.prepare(`${sql} SELECT DISTINCT target FROM chips WHERE kind = ? AND key = ?`)
+    .all(selection.kind, selection.key);
+  return d.prepare(`${sql} SELECT kind, key, name FROM chips GROUP BY kind, key ORDER BY max(recent) DESC, name`).all();
+}
+
 export function search(
   d: DatabaseSync,
   query: string,
@@ -343,7 +433,7 @@ export function search(
   const qt = tokenize(query);
   const literal = opts.prioritizeExact ? query.trim().toLowerCase() : '';
   const dated = opts.from !== undefined || opts.until !== undefined;
-  if (!qt.length && !literal && (!dated || query.trim())) return [];
+  if (!opts.targetIds && !qt.length && !literal && (!dated || query.trim())) return [];
   const docs = d.prepare(`SELECT m.*, coalesce(parent.id, m.session_id) AS search_session_id
     FROM messages m LEFT JOIN sessions s ON s.id = m.session_id
     LEFT JOIN sessions parent ON parent.id = s.archive_parent
@@ -354,9 +444,10 @@ export function search(
     AND (? IS NULL OR (m.role = ? AND m.kind = 'msg'))
     AND (m.kind = 'msg' OR (? = 0 AND m.kind = 'tool_result' AND coalesce(m.tool_name, '') NOT IN
       ('search_history', 'search_summaries', 'search_topics', 'read_message', 'read_summary', 'read_topic', 'read_personal_tag', 'browse_nodes', 'read_relations')))
+    ${opts.targetIds ? 'AND m.id IN (SELECT value FROM json_each(?))' : ''}
     ORDER BY m.at DESC, m.rowid`)
     .all(opts.sessionId ?? null, opts.sessionId ?? null, opts.counterpart ?? null, opts.counterpart ?? null,
-      opts.from ?? 0, opts.until ?? Number.MAX_SAFE_INTEGER, opts.role ?? null, opts.role ?? null, Number(!qt.length)) as unknown as (MsgRow & { search_session_id: string })[];
+      opts.from ?? 0, opts.until ?? Number.MAX_SAFE_INTEGER, opts.role ?? null, opts.role ?? null, Number(!qt.length), ...(opts.targetIds ? [JSON.stringify(opts.targetIds)] : [])) as unknown as (MsgRow & { search_session_id: string })[];
   const excluded = new Set(opts.excludeIds ?? []);
   const candidates = docs.filter(row => !excluded.has(row.id));
   const hit = (row: typeof candidates[number], score: number): Hit => {
@@ -811,7 +902,7 @@ export function searchTopics(d: DatabaseSync, query: string, top = 3, ratio = 0.
   const dated = opts.from !== undefined || opts.until !== undefined;
   const nodeIds = opts.nodeIds ?? [];
   const hasCls = !!opts.category || nodeIds.length > 0;
-  if (!qt.length && (!dated || query.trim()) && !hasCls) return [];
+  if (!opts.targetIds && !qt.length && (!dated || query.trim()) && !hasCls) return [];
   const nodeClause = nodeIds.length
     ? `AND EXISTS (SELECT 1 FROM topic_labels tl2 WHERE tl2.topic_id = t.id AND tl2.label_id IN (${nodeIds.map(() => '?').join(', ')}))`
     : '';
@@ -831,11 +922,12 @@ export function searchTopics(d: DatabaseSync, query: string, top = 3, ratio = 0.
     AND (? IS NULL OR coalesce(parent.counterpart, s.counterpart) = ? COLLATE NOCASE)
     AND (? = '' OR EXISTS (SELECT 1 FROM topic_labels tl WHERE tl.topic_id = t.id AND tl.label_kind = ?))
     ${nodeClause}
+    ${opts.targetIds ? 'AND t.id IN (SELECT value FROM json_each(?))' : ''}
     GROUP BY t.id HAVING ? = 0 OR max(e.source_at) IS NOT NULL
     ORDER BY source_at DESC, t.id`)
     .all(opts.from ?? 0, opts.until ?? Number.MAX_SAFE_INTEGER, opts.sessionId ?? null, opts.sessionId ?? null,
       opts.counterpart ?? null, opts.counterpart ?? null, opts.category ?? '', opts.category ?? '',
-      ...nodeIds, Number(dated)) as
+      ...nodeIds, ...(opts.targetIds ? [JSON.stringify(opts.targetIds)] : []), Number(dated)) as
     { id: string; name: string; aliases: string; gist: string; source_at: number | null; session_id: string; weight: number }[];
   if (!docs.length) return [];
   const offset = opts.offset ?? 0;
@@ -942,7 +1034,7 @@ export function searchSummaries(
 ): SumHit[] {
   const qt = tokenize(query);
   const dated = opts.from !== undefined || opts.until !== undefined;
-  if (!qt.length && (!dated || query.trim())) return [];
+  if (!opts.targetIds && !qt.length && (!dated || query.trim())) return [];
   /* 只有整理成功的摘要进检索；pending/none/failed 都不可见。 */
   const docs = d.prepare(`SELECT r.*, coalesce(parent.id, r.session_id) AS search_session_id
     FROM round_summaries r LEFT JOIN sessions s ON s.id = r.session_id LEFT JOIN sessions parent ON parent.id = s.archive_parent
@@ -950,9 +1042,10 @@ export function searchSummaries(
     AND (? IS NULL OR coalesce(parent.id, r.session_id) = ?)
     AND (? IS NULL OR coalesce(parent.counterpart, s.counterpart) = ? COLLATE NOCASE)
     AND coalesce(r.src_at, r.at) >= ? AND coalesce(r.src_at, r.at) < ?
+    ${opts.targetIds ? 'AND r.id IN (SELECT value FROM json_each(?))' : ''}
     ORDER BY coalesce(r.src_at, r.at) DESC, r.id`)
     .all(opts.sessionId ?? null, opts.sessionId ?? null, opts.counterpart ?? null, opts.counterpart ?? null,
-      opts.from ?? 0, opts.until ?? Number.MAX_SAFE_INTEGER) as
+      opts.from ?? 0, opts.until ?? Number.MAX_SAFE_INTEGER, ...(opts.targetIds ? [JSON.stringify(opts.targetIds)] : [])) as
     { id: string; at: number; src_at: number | null; text: string; keywords: string; source_ids: string; search_session_id: string }[];
   const offset = opts.offset ?? 0;
   const hit = (r: typeof docs[number], score: number): SumHit => ({

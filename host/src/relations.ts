@@ -54,14 +54,14 @@ export function parseRelations(input: unknown, sources: ReadonlyMap<string, Quot
 
 export function recentRelationPassages(db: DatabaseSync, sessionId: string, previousUserIds: string[]) {
   if (!previousUserIds.length) return [];
-  return db.prepare(`SELECT DISTINCT rel.message_id, rel.quote, rel.act, rel.form
+  return db.prepare(`SELECT DISTINCT rel.message_id, rel.quote, rel.act, rel.form, m.at
     FROM topic_relations rel JOIN round_summaries s ON s.id = rel.src
     JOIN messages m ON m.id = rel.message_id
     WHERE s.session_id = ? AND m.role = 'assistant'
       AND (rel.act = 'suggest' OR rel.form <> '')
       AND json_extract(s.source_ids, '$[0]') IN (SELECT value FROM json_each(?))
     ORDER BY m.at DESC LIMIT 12`).all(sessionId, JSON.stringify(previousUserIds)) as
-    { message_id: string; quote: string; act: Act; form: Form | '' }[];
+    { message_id: string; quote: string; act: Act; form: Form | ''; at: number }[];
 }
 
 export function listRelations(db: DatabaseSync, filters: {
