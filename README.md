@@ -4,7 +4,13 @@
 
 A local AI chat and memory archive. Keep original conversations, look up earlier messages and summaries, and browse topics and tags. Text folders can be imported. Image originals are stored separately and can be reopened by the model when needed.
 
-**v0.0.2 · Experimental.** Live inference has only been tested with **Qwen4 35B**. Long chats, repeated retrieval, and background summarization may use a lot of tokens. The model and API server are installed separately.
+**v0.0.3 · Experimental.** Live inference has only been tested with **Qwen4 35B**. Long chats, repeated retrieval, and background summarization may use a lot of tokens. The model and API server are installed separately.
+
+### New in 0.0.3
+
+- Attach facts to personal terms, with citations back to the source messages. A correction replaces the earlier fact, and facts can also come from scanned pages.
+- Search the term list by name, alias, or usage note (`search_terms`).
+- A new archive-scan page in the web UI.
 
 ### New in 0.0.2
 
@@ -38,7 +44,13 @@ If your product uses Asterlogue, a credit on its **About** or **Details** page i
 
 Asterlogue（星轨）是一个本地 AI 对话与记忆档案。它保留原始对话，支持查询原文、摘要和主题，浏览标签，以及导入文本文件夹。原图独立保存，模型需要时可以复看。
 
-**v0.0.2 · 实验性功能。** 目前只用 **Qwen4 35B** 实测过推理。长对话、多轮检索和后台整理可能消耗较多 token。模型和 API 服务需自行准备。
+**v0.0.3 · 实验性功能。** 目前只用 **Qwen4 35B** 实测过推理。长对话、多轮检索和后台整理可能消耗较多 token。模型和 API 服务需自行准备。
+
+### 0.0.3 新功能
+
+- 给个人词条挂事实，引用回溯到源消息；修正会替换旧事实，事实也可以来自扫描页面。
+- 按名称、别名或简介检索词条（`search_terms`）。
+- 网页端新增档案扫描页。
 
 ### 0.0.2 新功能
 
