@@ -155,6 +155,8 @@ check('a 布局：召回块靠后、提问最后', recallIdx > 0 && recallIdx ==
 const hits = search(db, '示例城 设定出处', 5, 0);
 check('a 换说法能搜回', hits.length > 0);
 const finalRow = getMessage(db, String(a.done?.id ?? ''));
+check('a 思考流独立于回答并可回放', a.events.some(e => e.type === 'reasoning' && e.text === '模拟思考') &&
+  JSON.parse(finalRow?.meta || '{}').reasoning === '模拟思考片段' && !finalRow?.content.includes('模拟思考'));
 check('a 最终回答可读且含关键词', (finalRow?.content ?? '').includes('示例城'));
 
 /* ── b) 召回范围 ── */
@@ -873,6 +875,29 @@ check('v 文学→翻译分支与父类展开',
   expandNodeSelection(vLegacy, ['哲学']).includes('philosophy/personal-identity')); /* 父类搜索范围含原有节点 */
 vLegacy.close();
 rmSync(seedFile, { force: true });
+
+{
+  const sid = 'window-test';
+  for (let i = 0; i < 12; i++) addMessage(db, sid, i % 2 ? 'assistant' : 'user', String(i));
+  const center = addMessage(db, sid, 'user', '中心');
+  addMessage(db, sid, 'assistant', '工具', { kind: 'tool_call' });
+  addMessage(db, sid, 'assistant', '中断', { status: 'interrupted' });
+  addMessage(db, 'other-window', 'user', '其他分支');
+  const answer = addMessage(db, sid, 'assistant', '回复', { meta: { author: '测试模型' } });
+  const next = addMessage(db, sid, 'user', '修正');
+  db.prepare('UPDATE messages SET at = 1000 WHERE session_id IN (?, ?)').run(sid, 'other-window');
+  const read = (args: Record<string, unknown>) => JSON.parse(execTool(db, 'read_message', { id: 'm:' + center.id, ...args }));
+  const users = read({ before: 2, after: 2 });
+  check('窗口只计用户原话，助手锚点仍可直接读', users.before.map((m: {content: string}) => m.content).join(',') === '8,10' &&
+    users.after.length === 1 && users.after[0].id === next.id && read({ id: answer.id, before: 1 }).id === answer.id);
+  const around = read({ before: 2, after: 3, following_user: 1, include_assistant: true });
+  check('窗口按同毫秒写入顺序跨轮读取，跳过其他分支、工具和中断', around.id === center.id &&
+    around.before.map((m: {content: string}) => m.content).join(',') === '10,11' &&
+    around.after.length === 2 && around.after[0].id === answer.id && around.after[0].speaker === '测试模型' &&
+    around.after[1].id === next.id && around.following_user[0].id === next.id);
+  check('窗口默认关闭、单边上限、末尾空数组', !('before' in read({})) && !('after' in read({})) &&
+    read({ before: 99, include_assistant: true }).before.length === 10 && read({ id: next.id, after: 1 }).after.length === 0);
+}
 
 console.log(ok ? 'ALL PASS' : 'HAS FAIL');
 process.exitCode = ok ? 0 : 1;

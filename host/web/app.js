@@ -654,10 +654,13 @@ async function showConversation(convo, focusId) {
     for (const row of rows) {
       if (row.kind === 'tool_call') {
         calls = new Map((replayMeta(row).calls ?? []).map(call => [call.id, call.args]));
-        if (row.content?.trim()) {
+        if (row.content?.trim() || replayMeta(row).reasoning) {
           pending = addBubble('assistant', row.at, row.speaker);
-          renderBody(pending.body, row.content);
-          addMessageActions(pending, row);
+          showReasoning(pending, replayMeta(row).reasoning);
+          if (row.content?.trim()) {
+            renderBody(pending.body, row.content);
+            addMessageActions(pending, row);
+          }
         }
         continue;
       }
@@ -676,7 +679,10 @@ async function showConversation(convo, focusId) {
         body.textContent = meta.typedText ?? row.content;
         showMessageImages(body, meta.images);
       }
-      else renderBody(body, row.content);
+      else {
+        showReasoning(bubble, replayMeta(row).reasoning);
+        renderBody(body, row.content);
+      }
       addMessageActions(bubble, row, precedingUser);
       if (row.role === 'user') precedingUser = row;
       if (row.id === focusId) focusedMessage = bubble.wrap;
@@ -699,6 +705,39 @@ function fmtTime(at) {
   return new Date(at).toLocaleString('zh-CN', { hourCycle: 'h23', timeZone: 'Asia/Shanghai' });
 }
 
+function atChatEnd() {
+  return messagesEl.scrollHeight - messagesEl.clientHeight - messagesEl.scrollTop <= 8;
+}
+
+function showReasoning(bubble, text, live = false) {
+  if (!text) return;
+  if (!bubble.thought) {
+    const panel = document.createElement('details');
+    panel.className = 'thought';
+    const title = document.createElement('summary');
+    title.textContent = live ? '思考中…' : '思考过程';
+    const log = document.createElement('div');
+    const node = document.createTextNode('');
+    log.append(node);
+    panel.append(title, log);
+    panel.open = live;
+    bubble.body.before(panel);
+    bubble.thought = { panel, title, log, node, live };
+  }
+  const { log, node, panel } = bubble.thought;
+  const follow = live && panel.open && log.scrollHeight - log.clientHeight - log.scrollTop <= 8;
+  node.appendData(text);
+  if (follow) log.scrollTop = log.scrollHeight;
+}
+
+function finishReasoning(bubble) {
+  const thought = bubble?.thought;
+  if (!thought?.live) return;
+  thought.live = false;
+  thought.title.textContent = '思考过程';
+  thought.panel.open = false;
+}
+
 function addBubble(role, time, speaker, anchor) {
   const wrap = document.createElement('div');
   wrap.className = 'msg ' + role;
@@ -714,7 +753,7 @@ function addBubble(role, time, speaker, anchor) {
   toolLog.append(toolLogTitle);
   wrap.append(head, body, toolLog);
   messagesEl.insertBefore(wrap, anchor ?? null);
-  if (!anchor) messagesEl.scrollTop = messagesEl.scrollHeight;
+  if (!anchor && (!streaming || role === 'user')) messagesEl.scrollTop = messagesEl.scrollHeight;
   return { wrap, body, toolLog, toolLogTitle, head };
 }
 
@@ -856,7 +895,7 @@ function appendToolResult(bubble, name, args, preview, reused = false) {
   const det = document.createElement('details');
   det.className = 'tool';
   const sum = document.createElement('summary');
-  const labels = { save_preference: '保存长期偏好', search_history: '搜索 L0 原文', search_summaries: '搜索 L1 摘要', search_topics: '搜索 L2 主题',
+  const labels = { add_tag_fact:'补充标签事实',correct_tag_fact:'修正标签事实',delete_tag_fact:'撤回标签事实',save_page_note:'更新页面说明',save_preference: '保存长期偏好', search_history: '搜索 L0 原文', search_summaries: '搜索 L1 摘要', search_topics: '搜索 L2 主题',
     find_chat_images: '查找图片附件', inspect_chat_image: '复看原图',
     web_search: '联网搜索', web_read: '阅读网页',
     read_message: '读取原话', read_summary: '展开摘要', read_topic: '展开主题' };
@@ -873,7 +912,7 @@ function appendToolResult(bubble, name, args, preview, reused = false) {
   bubble.toolLog.append(det);
   bubble.toolLogTitle.textContent = `工具记录 · ${bubble.toolLog.childElementCount - 1} 条`;
   bubble.toolLog.hidden = false;
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  if (!streaming) messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
 /* 只处理正文引用，保留链接和代码里的字面内容。 */
@@ -1185,6 +1224,20 @@ document.addEventListener('keydown', event => {
 async function send(text, regeneration, images = []) {
   if (streaming || savingConversation || loadingConversation || uploadingImages || !selected || (!regeneration && !text.trim() && !images.length)) return;
   streaming = true;
+  const controller = new AbortController();
+  const stop = $('#stop-generation');
+  stop.hidden = false;
+  $('#send').hidden = true;
+  stop.onclick = () => controller.abort();
+  const resetComposer = () => {
+    streaming = false;
+    stop.onclick = null;
+    stop.hidden = true;
+    $('#send').hidden = false;
+    $('#send').disabled = false;
+    renderConversations();
+    if (controller.signal.aborted) statusEl.textContent = regeneration ? '已停止重新生成，原回复已保留' : '已停止生成';
+  };
   const conversation = selected;
   const compact = !regeneration && compactSession === selected.id;
   showMetrics(null);
@@ -1197,6 +1250,7 @@ async function send(text, regeneration, images = []) {
     bubble.body.textContent = text;
     showMessageImages(bubble.body, images);
     addMessageActions(bubble, sentUser);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
   }
   const temporary = [];
   const newAssistant = () => {
@@ -1210,6 +1264,7 @@ async function send(text, regeneration, images = []) {
   let res;
   try {
     res = await fetch('/api/chat', {
+      signal: controller.signal,
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-asterlogue-mcp': '1' },
       body: JSON.stringify({ sessionId: conversation.id, mcpIds: enabledMcp(conversation.id), text, compact, regenerateId: regeneration?.id, imageIds: images.map(image => image.id) }),
@@ -1222,9 +1277,7 @@ async function send(text, regeneration, images = []) {
     }
   } catch (err) {
     statusEl.textContent = '连不上宿主：' + err;
-    streaming = false;
-    renderConversations();
-    $('#send').disabled = false;
+    resetComposer();
     return;
   }
   const reader = res.body.getReader();
@@ -1244,7 +1297,7 @@ async function send(text, regeneration, images = []) {
         if (ev.type === 'user') {
           /* 用户气泡已在发送时本地渲染，这里不重复加 */
         } else if (ev.type === 'recall' && !regeneration) {
-          statusEl.textContent = `思考中…（召回 ${ev.hits.length} 条）`;
+          statusEl.textContent = '思考中…';
         } else if (ev.type === 'summary_retry') {
           statusEl.textContent = '检测到模型只返回历史摘要，正在重试…';
         } else if (ev.type === 'metrics') {
@@ -1255,13 +1308,26 @@ async function send(text, regeneration, images = []) {
             : ev.finalizing ? '已接近占用上限，正在根据已有资料作答…' : '部分搜索结果超出本轮预算，已留在工具记录里。';
         } else if (ev.type === 'finalizing') {
           statusEl.textContent = '正在根据已找到的资料作答…';
+        } else if (ev.type === 'reasoning') {
+          const follow = !regeneration && atChatEnd();
+          if (!current || afterTools) current = newAssistant();
+          afterTools = false;
+          statusEl.textContent = '思考中…';
+          showReasoning(current, ev.text, true);
+          if (follow) messagesEl.scrollTop = messagesEl.scrollHeight;
         } else if (ev.type === 'delta') {
+          const follow = !regeneration && atChatEnd();
+          finishReasoning(current);
+          statusEl.textContent = '回答中…';
           if (!current || afterTools) current = newAssistant();
           afterTools = false;
           current.body.dataset.raw = (current.body.dataset.raw || '') + ev.text;
           current.body.textContent = current.body.dataset.raw;
-          if (!regeneration) messagesEl.scrollTop = messagesEl.scrollHeight;
+          if (follow) messagesEl.scrollTop = messagesEl.scrollHeight;
         } else if (ev.type === 'tool') {
+          const follow = !regeneration && atChatEnd();
+          finishReasoning(current);
+          statusEl.textContent = '正在使用工具…';
           if (!current) current = newAssistant();
           if (!afterTools && current.body.dataset.raw) {
             renderBody(current.body, current.body.dataset.raw);
@@ -1269,7 +1335,10 @@ async function send(text, regeneration, images = []) {
           }
           appendToolResult(current, ev.name, ev.args, ev.preview, ev.reused);
           afterTools = true;
+          if (follow) messagesEl.scrollTop = messagesEl.scrollHeight;
         } else if (ev.type === 'done') {
+          stop.hidden = true;
+          stop.onclick = null;
           /* done：用落档文本重渲染（宿主已补全截断引用），链接才可点。 */
           if (regeneration) {
             replacementId = ev.id;
@@ -1303,12 +1372,11 @@ async function send(text, regeneration, images = []) {
   } catch (error) {
     statusEl.textContent = '回复连接中断：' + error.message;
   } finally {
-    streaming = false;
-    $('#send').disabled = false;
-    renderConversations();
+    resetComposer();
+    finishReasoning(current);
     for (const bubble of temporary) bubble.remove();
     if (replacementId) await showConversation(selected, replacementId);
-    if (!regeneration) input.focus();
+    if (!regeneration) input.focus({ preventScroll: true });
     requestJSON('/api/sessions').then(rows => {
       conversations = rows;
       renderConversations();
@@ -1718,13 +1786,15 @@ function openSeaPages(tag) {
         const card=el(result,'details');
         el(card,'summary',row.title+' · '+row.time+(row.date_source==='auto'?'（自动识别）':''));
         el(card,'small',row.tags.join(' · '));
+        if(row.summary)el(card,'p','页面摘要 · '+row.summary);
+        for(const note of row.user_notes||[])el(card,'p','用户补充 · '+note.text);
         const text=el(card,'p',row.excerpt || '此页暂无 OCR 正文');
         if(source.tools.includes('sea_read')){
           const full=button(card,'读取整页文字',async()=>{
             full.disabled=true;
             try {
               const {data}=await call('sea_read',{id:row.id});
-              text.textContent=[data.text||'无 OCR 文字',...(data.supplements||[]).map(t=>'手动补充 · '+t),...(data.descriptions||[]).map(t=>t.kind+'描述 · '+t.name+' · '+t.text)].join('\n\n');
+              text.textContent=[...(data.ai_draft?['AI 初稿 · '+data.ai_draft.摘要,'辨字参考 · '+data.ai_draft.文字,'图案 · '+data.ai_draft.图案,'待核实 · '+data.ai_draft.待核实]:[]),data.text||'无 OCR 文字',...(data.supplements||[]).map(t=>'手动补充 · '+t),...(data.descriptions||[]).map(t=>t.kind+'描述 · '+t.name+' · '+t.text)].join('\n\n');
               full.remove();
             }catch{full.textContent='重试读取'; full.disabled=false;}
           });
@@ -1797,7 +1867,53 @@ function appendNameEditor(contents,term,title) {
   box.append(edit,feedback);
 }
 
+function appendFactViews(contents,node) {
+  const bar=document.createElement('div'), panel=document.createElement('div');
+  let active='',revision=0;
+  for(const label of ['事实','时间线']){
+    const button=document.createElement('button');
+    button.type='button';button.className='tree-action';button.textContent=label;
+    bar.append(button);
+    button.onclick=async()=>{
+      const serial=++revision;
+      active=active===label?'':label;
+      for(const b of bar.children)b.setAttribute('aria-pressed',String(b.textContent===active));
+      panel.replaceChildren();
+      if(!active)return;
+      panel.textContent='正在读取…';
+      try{
+        const {facts}=await requestJSON('/api/tag-facts?id='+encodeURIComponent(node.id));
+        if(serial!==revision)return;
+        const timeline=label==='时间线';
+        const list=facts.filter(f=>timeline?f.event||f.author!=='auto'||f.previous:!f.previous&&f.author!=='deleted');
+        const date=f=>/^((?:19|20)\d\d)(?:[年.\/-](\d{1,2}))?(?:[月.\/-](\d{1,2}))?/.exec(f.event);
+        const key=f=>{const m=date(f);return m?+m[1]*10000+Number(m[2]||0)*100+Number(m[3]||0):Infinity;};
+        if(timeline)list.sort((a,b)=>key(a)-key(b)||a.sources[0].at-b.sources[0].at);
+        panel.textContent=list.length?(timeline?'已知日期在前，未定日期按记录顺序列出。':''):'暂无可追溯的'+label+'记录';
+        for(const f of list){
+          const row=document.createElement('details'),title=document.createElement('summary');
+          title.textContent=[f.event||(timeline?'时间未定':''),f.previous?'历史版本':f.author==='deleted'?'用户撤回':f.author==='user'?'用户确认':'自动提取',f.text].filter(Boolean).join(' · ');
+          row.append(title);
+          row.ontoggle=()=>{
+            if(!row.open||row.children.length>1)return;
+            for(const source of f.sources){
+              const quote=document.createElement('p'),jump=document.createElement('button');
+              quote.textContent=source.quote;
+              jump.type='button';jump.textContent='查看原话 · 记录于 '+fmtTime(source.at);
+              jump.onclick=()=>openDetail(source.message);
+              row.append(quote,jump);
+            }
+          };
+          panel.append(row);
+        }
+      }catch{if(serial===revision)panel.textContent='读取失败，请重新展开';}
+    };
+  }
+  contents.append(bar,panel);
+}
+
 function appendLabelDetails(contents, node, kind, prioritizeLinks = false) {
+  if(kind==='personal')appendFactViews(contents,node);
   if(kind==='personal') appendNameEditor(contents,node);
   if (kind==='personal') appendSeaPages(contents,node);
   const links = kind === 'personal' ? personalLinkPanel(node) : null;

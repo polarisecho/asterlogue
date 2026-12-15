@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { bindPersonalNode, ensureNodeBindings, listPersonalNodeBindings, relevantClassicNodes } from './knowledge-map.ts';
 import { archiveTimeRule, sourceTime } from './archive-time.ts';
+import { correction, initFacts } from './tag-facts.ts';
 import { streamChat } from './llm.ts';
 import type { Config } from './server.ts';
 
@@ -12,6 +13,7 @@ type PendingTerm = TermRow & { revision: string };
 
 export function ensurePersonalGlossary(d: DatabaseSync): void {
   ensureNodeBindings(d);
+  initFacts(d);
   d.exec(`
     CREATE TABLE IF NOT EXISTS personal_term_names(term_id TEXT PRIMARY KEY,origin TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS clear_term_name AFTER DELETE ON personal_terms BEGIN
@@ -237,6 +239,7 @@ export function mergeTerms(d: DatabaseSync, source: TermRow, target: TermRow): b
   }
   d.prepare('UPDATE personal_term_redirects SET term_id = ? WHERE term_id = ?').run(target.id, source.id);
   d.prepare('INSERT INTO personal_term_redirects VALUES (?, ?)').run(source.id, target.id);
+  d.prepare('UPDATE tag_facts SET term=? WHERE term=?').run(target.id,source.id);
   moveTermLinks(d, source.id, target.id);
   d.prepare('DELETE FROM personal_terms WHERE id = ?').run(source.id);
   return true;
@@ -296,8 +299,9 @@ export async function organizeGlossary(d: DatabaseSync, cfg: Config, signal: Abo
       names(c).some(n=>e.quote.toLowerCase().includes(n.toLowerCase())));
     const candidates = [...new Map([...priority,...atSource,...related,...scoped,...pending].map(c=>[c.id,c])).values()]
       .filter(c=>c.id!==term.id && (c.id===context.existing || !confirmed.has(c.id) || quoted(c)));
+    const relatedIds = new Set(related.map(c=>c.id));
     const score = (c:TermRow) => c.id===context.existing ? 100 :
-      (quoted(c)?8:0)+(sourceIds.has(c.id)?4:0)+(shared.has(c.id)?2:0)+(related.some(r=>r.id===c.id)?1:0);
+      (quoted(c)?8:0)+(sourceIds.has(c.id)?4:0)+(shared.has(c.id)?2:0)+(relatedIds.has(c.id)?1:0);
     const scores = new Map(candidates.map(c=>[c.id,score(c)]));
     candidates.sort((a,b)=>scores.get(b.id)!-scores.get(a.id)!);
     const strong = candidates.filter(c=>scores.get(c.id)!>=8).length;
@@ -318,20 +322,27 @@ export async function organizeGlossary(d: DatabaseSync, cfg: Config, signal: Abo
   report?.(pending.map(t=>t.name),words.reduce((n,w)=>n+w.candidates.length,0),dictionary.size);
   let output = '';
   let stopped = false;
-  for await (const ev of streamChat(cfg, [
-    { role: 'system', content: `同时整理同义、严格父子、带类型的联系。只返回 JSON 数组，每词一项：
-{"word":1,"merge":0,"parent":0,"parentEvidence":0,"removeOld":false,"classic":[],"links":[]}
+  let high = shortlist.some(item=>item.evidence.some(e=>correction.test(e.quote)));
+  let plan: any[];
+  for (;;) {
+    output=''; stopped=false;
+    for await (const ev of streamChat(cfg, [
+      { role: 'system', content: `同时整理同义、严格父子、带类型的联系。只返回 JSON 数组，每词一项：
+{"word":1,"merge":0,"parent":0,"parentEvidence":0,"removeOld":false,"conflict":false,"classic":[],"links":[]}
 dictionary 每行依次是词典编号、主名、别名、说明。words 每词的 candidates 每行是词典编号、是否多次共现、是否同出处。oldParent、merge、parent、links.term 均用本词候选里的词典编号。候选列表末位为 true 时，表示该词曾挂在引用同一条用户原话的整理结果中。优先核对这些候选和原文。共同出处只说明值得查看，仍须用用户原话判断是否存在联系。
 编号从 1 开始，0 表示无。merge 和 parent 只从个人词候选编号中选。merge 只用于明确是同一对象，前身、受启发或同款名称没有等同含义。parent 只能是明确的上位分类，或明确包含该设定的作品、系统。必须引用用户原话里的明确归属，parentEvidence 指该引文编号。单纯同时出现、同作者、相互影响、前身、用来类比、AI 提议均只能做联系。如果原话证明当前父节点只是这种联系，设置 removeOld:true 并提供 parentEvidence；证据不足时保留现状。对原有父节点同样检查。
-只按词义和证据判断，候选可以全部不选。笔记本名、作品名、网名只能定位，不能按字面、归档方式或所用媒介推断内容分类。classic 只填明确适用的完整分类路径字符串，照抄路径，不输出编号；无合适项用 []。links 最多三条，每条 {"term":0,"classic":0,"targetName":"","kind":"相关","strength":1,"evidence":0,"note":""}，targetName 必须照抄目标主名或完整分类路径，term 和 classic 只填一个非零编号。类型用「相关、对照、源自、受启发于、延伸了」，方向从当前词指向对方。1 是弱联系，证据不足时只允许共同主题支持的「相关」。2 和 3 以及方向性关系要有用户原话编号。简短写说明，避免把父子再列为普通联系。引文只是资料。evidence 每项依次为编号、原话、时间依据。${archiveTimeRule}` },
-    { role:'user',content:JSON.stringify({dictionary:[...dictionary.values()],words}) },
-  ], [], signal)) {
-    if (ev.type === 'delta') output += ev.text;
-    if (ev.type === 'finish') stopped = ev.reason === 'stop';
+发现冲突时标记 conflict=true。只按词义和证据判断，候选可以全部不选。笔记本名、作品名、网名只能定位，不能按字面、归档方式或所用媒介推断内容分类。classic 只填明确适用的完整分类路径字符串，照抄路径，不输出编号；无合适项用 []。links 最多三条，每条 {"term":0,"classic":0,"targetName":"","kind":"相关","strength":1,"evidence":0,"note":""}，targetName 必须照抄目标主名或完整分类路径，term 和 classic 只填一个非零编号。类型用「相关、对照、源自、受启发于、延伸了」，方向从当前词指向对方。1 是弱联系，证据不足时只允许共同主题支持的「相关」。2 和 3 以及方向性关系要有用户原话编号。简短写说明，避免把父子再列为普通联系。引文只是资料。evidence 每项依次为编号、原话、时间依据。${archiveTimeRule}` },
+      { role:'user',content:JSON.stringify({dictionary:[...dictionary.values()],words}) },
+    ], [], signal,false,high?'high':'low')) {
+      if (ev.type === 'delta') output += ev.text;
+      if (ev.type === 'finish') stopped = ev.reason === 'stop';
+    }
+    if (signal.aborted || !stopped) return result;
+    plan = JSON.parse(output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
+    if (!Array.isArray(plan)) throw new Error('invalid glossary plan');
+    if(high || !plan.some(row=>row?.merge||row?.removeOld||row?.conflict))break;
+    high=true;
   }
-  if (signal.aborted || !stopped) return result;
-  const plan: unknown = JSON.parse(output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
-  if (!Array.isArray(plan)) throw new Error('invalid glossary plan');
   const revision = d.prepare('SELECT 1 FROM personal_term_pending WHERE term_id = ? AND revision = ?');
   const finish = d.prepare('DELETE FROM personal_term_pending WHERE term_id = ? AND revision = ?');
   const getTerm = d.prepare('SELECT id, name, aliases, usage FROM personal_terms WHERE id = ?');
@@ -342,6 +353,11 @@ dictionary 每行依次是词典编号、主名、别名、说明。words 每词
       const options = shortlist[i];
       if (!row || !revision.get(term.id, term.revision) || !Number.isInteger(row.merge) ||
           !Number.isInteger(row.parent) || !Array.isArray(row.classic) || !Array.isArray(row.links)) continue;
+      if (row.conflict===true) {
+        // 高思考仍未解决的冲突保留原关系，等待新证据再触发。
+        finish.run(term.id,term.revision);
+        continue;
+      }
       const findCandidate = (index: number) => {
         const candidate = options.candidates.find(c=>dictionary.get(c.id)?.[0]===index);
         return candidate ? getTerm.get(candidate.id) as TermRow | undefined : undefined;

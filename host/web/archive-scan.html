@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>档案扫描 · 星轨 Star Trail</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="scan-page">
+  <header><h1>星轨 Star Trail</h1><a href="/">返回对话</a></header>
+  <main>
+    <section id="archive-scan" aria-labelledby="archive-scan-title">
+      <div class="scan-head">
+        <h2 id="archive-scan-title">档案扫描</h2>
+        <button id="archive-scan-control" type="button" disabled>开始扫描</button>
+      </div>
+      <div id="archive-scan-queue"></div>
+      <p id="archive-scan-status" role="status">正在读取进度…</p>
+    </section>
+  </main>
+  <script type="module" src="/archive-scan.js"></script>
+</body>
+</html>

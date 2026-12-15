@@ -5,7 +5,7 @@ from datetime import timedelta
 root=Path(sys.argv[1])/'文件库'/'K20文档'
 dest=Path(sys.argv[2])
 dest.parent.mkdir(parents=True,exist_ok=True)
-model=os.environ['ASTERLOGUE_K20_MODEL']
+model='qwen4-35b-a3b-ud-iq4_xs'
 client=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):return None
@@ -27,7 +27,7 @@ def ask(doc,retry):
         payload['relative_dates']={k:str(day+timedelta(days=i)) for i,k in enumerate(['前天','昨天','今天','明天','后天'],-2) if k in doc['text']}
     request={'model':model,'messages':[{'role':'system','content':guide},{'role':'user','content':json.dumps(payload,ensure_ascii=False)}],
         'temperature':0.15,'max_tokens':1024+retry*800,'stream':False,'chat_template_kwargs':{'enable_thinking':False},'enable_thinking':False}
-    req=urllib.request.Request('http://127.0.0.1:'+str(int(os.environ['ASTERLOGUE_K20_PORT']))+'/v1/chat/completions',data=json.dumps(request,ensure_ascii=False).encode(),headers={'content-type':'application/json'})
+    req=urllib.request.Request('http://127.0.0.1:47831/v1/chat/completions',data=json.dumps(request,ensure_ascii=False).encode(),headers={'content-type':'application/json'})
     with client.open(req,timeout=120) as res: out=json.load(res)
     choice=out['choices'][0]
     if choice.get('finish_reason')=='length':raise ValueError('length')
@@ -77,3 +77,4 @@ if '--sample' not in sys.argv and len(results)==len(docs):
     tmp.write_text(json.dumps(results,ensure_ascii=False,indent=1),'utf8')
     os.replace(tmp,dest)
 print('complete',len(results),flush=True)
+

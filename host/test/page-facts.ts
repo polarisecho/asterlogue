@@ -1,0 +1,55 @@
+import {strict as assert} from 'node:assert';
+import {DatabaseSync} from 'node:sqlite';
+import {initFacts,initPageEdits,factTurn,readFacts} from '../src/tag-facts.ts';
+const d=new DatabaseSync(':memory:');
+d.exec(`CREATE TABLE sessions(id TEXT,searchable INTEGER,memory_search INTEGER,archive_parent TEXT);
+INSERT INTO sessions VALUES('s',1,1,NULL);
+CREATE TABLE messages(id TEXT,session_id TEXT,role TEXT,content TEXT,at INTEGER);
+CREATE TABLE personal_terms(id TEXT,name TEXT);
+INSERT INTO personal_terms VALUES('t','示例');`);
+initFacts(d);initPageEdits(d);
+const id='page:1234567890abcdef1234';
+let seq=0;
+function turn(text:string){
+ const m=String(++seq);
+ d.prepare("INSERT INTO messages VALUES(?,'s','user',?,1)").run(m,text);
+ const sea={enabled:true,pages:new Set<string>()};
+ const edit=factTurn(d,'s',m,text,true,()=> 't',sea);
+ return {sea,edit,run:(name:string,args:Record<string,unknown>)=>JSON.parse(edit.call({tag:'示例',quote:text,...args},name))};
+}
+const a=turn('这一页是第三页');
+const f=a.run('add_tag_fact',{text:'页码为三'});assert.ok(f.saved);
+const b=turn('那只是普通名字。你可以写那一页摘要里面');
+assert.ok(b.run('add_tag_fact',{text:'普通页名',quote:'那只是普通名字'}).saved);
+assert.equal(readFacts(d,'t').length,2);
+assert.ok(!b.run('add_tag_fact',{text:'未说过',quote:'不存在的原话'}).saved);
+const args={id,text:'普通页名',kind:'note'};
+assert.ok(!b.run('save_page_note',args).saved);
+b.sea.pages.add(id);
+assert.ok(b.run('save_page_note',args).saved);
+assert.ok(b.run('save_page_note',args).duplicate);
+assert.ok(!b.run('save_page_note',{...args,kind:'summary'}).saved);
+const c=turn('其实是第四页，请改一下摘要');
+c.sea.pages.add(id);
+assert.ok(c.run('save_page_note',{id,text:'第四页',kind:'summary'}).saved);
+assert.ok(!c.run('correct_tag_fact',{previous:f.id,text:'第四页'}).saved);
+c.edit.observe(JSON.stringify({items:readFacts(d,'t')}));
+const update=c.run('correct_tag_fact',{previous:f.id,text:'第四页'});
+assert.ok(update.saved);assert.equal(readFacts(d,'t').length,2);
+assert.ok(!c.run('correct_tag_fact',{previous:f.id,text:'第五页'}).saved);
+for(const phrase of ['别删除这条','可以删除这条吗？','这是页名']){
+ const x=turn(phrase);x.edit.observe(JSON.stringify({items:readFacts(d,'t')}));
+ assert.ok(!x.run('delete_tag_fact',{previous:update.id}).saved);
+}
+const t=turn('删除这条事实');t.edit.observe(JSON.stringify({items:readFacts(d,'t')}));
+assert.ok(t.run('delete_tag_fact',{previous:update.id}).saved);
+assert.equal(readFacts(d,'t').length,1);assert.equal(readFacts(d,'t',true).length,4);
+d.exec("DELETE FROM messages WHERE id='2'");
+assert.equal(d.prepare("SELECT count(*) n FROM sea_page_edits WHERE kind='note'").get()?.n,0);
+const noteOnly=turn('不要改摘要，只补充这一句');
+noteOnly.sea.pages.add(id);
+assert.ok(noteOnly.run('save_page_note',args).saved);
+assert.ok(!noteOnly.run('save_page_note',{...args,kind:'summary'}).saved);
+d.exec('UPDATE sessions SET searchable=0');assert.ok(!c.run('save_page_note',args).saved);
+console.log('PASS fact edits, source, visibility, page notes, revisions, withdrawal');
+d.close();

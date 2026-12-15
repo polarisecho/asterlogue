@@ -91,9 +91,37 @@ def k20_index():
                     result[source].setdefault('shared_mentions',[]).append(dict(id=target,term=anchor))
     return result
 
+def page_index():
+    """星轨侧独立草稿和修订。只读仍可参与记忆的用户来源。"""
+    path=SUMMARY_FILE.parents[1]/'archive.db'
+    if not path.is_file():return {}
+    result={}
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+        db.execute('PRAGMA query_only=ON')
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='sea_page_drafts'").fetchone():return {}
+        for page,model,draft in db.execute("SELECT page,model,draft FROM sea_page_drafts"):
+            result[page]={'ai_draft':json.loads(draft),'summary_model':model}
+        for page,kind,text,msg,quote,stamp,revision in db.execute("""
+            SELECT e.page,e.kind,e.text,e.message,e.quote,e.created,e.id FROM sea_page_edits e
+            JOIN messages m ON m.id=e.message JOIN sessions s ON s.id=m.session_id
+            WHERE m.role='user' AND s.searchable=1 AND instr(m.content,e.quote)>0 ORDER BY e.id"""):
+            entry=result.setdefault(page,{})
+            edit=dict(id=revision,text=text,message=msg,quote=quote,created=stamp)
+            if kind=='summary':
+                entry.setdefault('summary_history',[]).append(edit)
+                entry['summary']=text
+            else:
+                entry.setdefault('user_notes',[]).append(edit)
+    for entry in result.values():
+        draft=entry.get('ai_draft',{})
+        entry.setdefault('summary',draft.get('摘要',''))
+        entry['candidate_tags']=draft.get('候选标签','')
+    return result
+
 def records(d,scope):
     if scope in ('all','page'):
         tags,keys=catalog(d)
+        pages=page_index()
         additions=defaultdict(list)
         for s,text in d.execute("SELECT scope,text FROM sea_canvas_annotations WHERE include_ocr=1 AND kind IN ('note','placeholder')"):
             additions[s].append(text or '')
@@ -102,7 +130,7 @@ def records(d,scope):
             pid=r['id']
             ids=keys[pid]
             title=' · '.join(str(v) for v in [r['book'],r['section'],'第%s页'%r['page_no']] if v)
-            yield dict(id='page:'+pid,source='page',title=title,book=r['book'],start=r['date_start'] or '',end=r['date_end'] or '',
+            yield dict(**pages.get('page:'+pid,{}),id='page:'+pid,source='page',title=title,book=r['book'],start=r['date_start'] or '',end=r['date_end'] or '',
                 time=' · '.join(filter(None,[('自动候选：' if r['date_source']=='auto' else '参考范围：')+span(r['date_start'],r['date_end']) if r['date_start'] else '时间未标注',r['date_label']])),date_source=r['date_source'] or '未标注',
                 tag_ids=ids,tags=[tags[k]['name'] for k in ids if k in tags],text=r['ocr_text'] or '',
                 descriptions=[('本子',r['book'],r['book_info'])]+[('标签组' if k.startswith('group:') else '标签',tags[k]['name'],tags[k]['usage']) for k in ids if k in tags and tags[k]['usage']],
@@ -137,7 +165,7 @@ def records(d,scope):
                        start=start,end=end,time=label,text=text,**extra)
 
 def sea_search(query:str='',tag:str='',source:str='all',date_from:str='',date_to:str='',offset:int=0,limit:int=8,summaries_only:bool=False):
-    """检索时间海早期材料及本子、标签、标签组描述。description_matches 仅为描述命中，不能当作页面原文。K20 可按星轨标签、分类或主题查。query 为关键词（空格分词），tag 填人工标签 ID 或原名。source 可选 all/page 扫描页/k20 文档/reality 事件/special 时间点。日期 YYYY-MM-DD，按区间交集，限日期会排除未标注页。可只指定来源浏览。K20 含 Qwen 文字摘要及关键词，summaries_only=true 只看已有摘要。创建时间不代表写作日期。OCR 仅作线索。"""
+    """检索时间海早期材料及本子、标签、标签组描述。description_matches 仅为描述命中，不能当作页面原文。K20 可按星轨标签、分类或主题查。query 为关键词（空格分词），tag 填人工标签 ID 或原名。source 可选 all/page 扫描页/k20 文档/reality 事件/special 时间点。日期 YYYY-MM-DD，按区间交集，限日期会排除未标注页。可只指定来源浏览。部分扫描页含独立摘要、用户补充和AI候选标签。K20 含 Qwen 文字摘要及关键词，summaries_only=true 只看已有摘要。创建时间不代表写作日期。OCR 仅作线索。"""
     for value in (date_from,date_to):
         if value: date.fromisoformat(value)
     if date_from and date_to and date_from>date_to: raise ValueError('起止日期颠倒')
@@ -153,10 +181,20 @@ def sea_search(query:str='',tag:str='',source:str='all',date_from:str='',date_to
             if tag and tag not in rec.get('tag_ids',[]) and norm(tag) not in [norm(v) for v in aliases+rec.get('tags',[])]:continue
             a,b=rec['start'],rec['end'] or rec['start']
             if (date_from or date_to) and (not a or (date_from and b<date_from) or (date_to and a>date_to)):continue
-            header=norm(' '.join([rec['title'],rec.get('topic',''),*aliases,rec.get('folder',''),*rec.get('tags',[]),*rec.get('keywords',[]),rec.get('summary','')]))
+            draft=rec.pop('ai_draft',{})
+            rec.pop('summary_history',None)
+            notes=' '.join(v['text'] for v in rec.get('user_notes',[]))
+            header=norm(' '.join([rec['title'],rec.get('topic',''),*aliases,rec.get('folder',''),*rec.get('tags',[]),*rec.get('keywords',[]),rec.get('summary',''),notes,rec.get('candidate_tags','')]))
             text=rec.pop('text')+'\n'+'\n'.join(rec.pop('supplements',[]))
             body=norm(text)
             score=sum(4*(t in header)+2*(t in body)+(t not in body and t in ''.join(body.split())) for t in terms)
+            if draft and terms:
+                detail=norm(' '.join(draft.get(k,'') for k in ['文字','图案','版面']))
+                hits_detail=[t for t in terms if t in detail]
+                if hits_detail:
+                    score+=len(hits_detail)
+                    rec['ai_matches']=hits_detail
+            if notes and terms:score+=sum(6 for t in terms if t in norm(notes))
             matches=[]
             for kind,name,description in rec.pop('descriptions',[]):
                 if not terms or not description:continue

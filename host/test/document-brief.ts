@@ -27,15 +27,15 @@ try {
     assert.equal(hits.find(x=>x.path===doc.path)?.brief,doc.brief);
   }
   const misc=new FormData();
-  misc.append('file',new File(['# 示例笔记正文'],'test.md.txt'));
-  misc.append('name','示例笔记.md');
-  misc.append('time','约 3 月中旬，另有部分在 5 月');
+  misc.append('file',new File(['# 序章正文'],'test.md.txt'));
+  misc.append('name','序章.md');
+  misc.append('time','约 7 月下旬，另有部分在 9 月');
   const {path}=await addMiscFile(root,misc);
   const saved=readTextFile(root,path);
-  assert.equal(saved.content,'# 示例笔记正文');
+  assert.equal(saved.content,'# 序章正文');
   assert.equal(saved.at,null);
-  assert.match(saved.brief,/约 3 月中旬.*5 月/);
-  assert.equal(searchTextFiles(root,'示例笔记',5).length,1);
+  assert.match(saved.brief,/约 7 月下旬.*9 月/);
+  assert.equal(searchTextFiles(root,'序章',5).length,1);
   await assert.rejects(addMiscFile(root,misc),/同名/);
   misc.set('name','../test.md');
   await assert.rejects(addMiscFile(root,misc));

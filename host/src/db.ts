@@ -8,6 +8,7 @@ import type { LlmErrorKind } from './llm.ts';
 import type { ArchiveFilters } from './archive-query.ts';
 import { ensureKnowledgeMapColumns } from './knowledge-map.ts';
 import { ensureRelationTable } from './relations.ts';
+import { saveFact, type FactInput } from './tag-facts.ts';
 import { ensurePersonalGlossary } from './personal-glossary.ts';
 import { ensureSpecialMarks } from './special-marks.ts';
 import type { SpecialMark } from './special-marks.ts';
@@ -363,13 +364,17 @@ export function getMessage(d: DatabaseSync, id: string): MsgRow | undefined {
 }
 
 export function nearbyUserMessages(d: DatabaseSync, anchor: MsgRow, direction: 'before' | 'after', limit: number): { id: string; content: string; at: number }[] {
+  return nearbyMessages(d, anchor, direction, limit).map(({ id, content, at }) => ({ id, content, at }));
+}
+
+export function nearbyMessages(d: DatabaseSync, anchor: MsgRow, direction: 'before' | 'after', limit: number, includeAssistant = false): MsgRow[] {
   const cmp = direction === 'before' ? '<' : '>';
   const order = direction === 'before' ? 'DESC' : 'ASC';
-  const rows = d.prepare(`SELECT id, content, at FROM messages
-    WHERE session_id = ? AND kind = 'msg' AND role = 'user' AND status <> 'interrupted'
+  const rows = d.prepare(`SELECT * FROM messages
+    WHERE session_id = ? AND kind = 'msg' AND ${includeAssistant ? "role IN ('user','assistant')" : "role = 'user'"} AND status <> 'interrupted'
     AND (at, rowid) ${cmp} (?, (SELECT rowid FROM messages WHERE id = ?))
     ORDER BY at ${order}, rowid ${order} LIMIT ?`)
-    .all(anchor.session_id, anchor.at, anchor.id, limit) as { id: string; content: string; at: number }[];
+    .all(anchor.session_id, anchor.at, anchor.id, limit) as MsgRow[];
   return direction === 'before' ? rows.reverse() : rows;
 }
 
@@ -771,7 +776,7 @@ export interface TopicPlanItem {
   relations?: PassageRelation[];
   classic: { nodeId: string; weight: number }[];
   /* personal 的 ref 可以是标签 ID、短名或别名；解析在事务内做，确有新概念才建词。 */
-  personal: { ref: string; weight: number; usage?: string }[];
+  personal: { ref: string; weight: number; usage?: string; facts?: FactInput[] }[];
 }
 
 /* 单次生成提交（docs/gpt/single-pass-topics.md）：摘要与主题、分类挂接、权重一起落档。
@@ -820,6 +825,7 @@ export function commitSummaryWithTopics(
             setPersonalTermUsage(d, termId, [row.usage, p.usage].filter(Boolean).join('\n\n'));
           }
         }
+        if(termId) for(const fact of p.facts??[])saveFact(d,termId,fact);
         if (termId) { linkTopicLabel(d, row.id, 'personal', termId, p.weight, id); labels++; }
       }
     }

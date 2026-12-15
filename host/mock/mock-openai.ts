@@ -180,6 +180,10 @@ export async function startMock(
           res.end();
           return;
         }
+        if (request.messages?.some(m => m.role === 'user' && m.content === '示例城在哪里设定过的？')) {
+          send({ choices: [{ delta: { reasoning_content: '模拟思考' } }] });
+          send({ choices: [{ delta: { reasoning: '片段' } }] });
+        }
         if (wantTool) {
           send({
             choices: [{

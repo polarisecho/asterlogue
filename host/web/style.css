@@ -139,6 +139,9 @@ main { display: flex; gap: 10px; padding: 10px; height: calc(100dvh - 48px) }
 .sea-zoom button { margin-right:10px }
 .sea-zoom img { display:block; max-width:92vw; max-height:82vh; cursor:zoom-in }
 .sea-zoom img.actual { max-width:none; max-height:none; cursor:zoom-out }
+.thought { color: var(--mut); font-size: 13px; margin: 4px 0 8px }
+.thought > summary { cursor: pointer; width: fit-content }
+.thought > div { max-height: min(32vh, 320px); overflow: auto; border-left: 2px solid var(--line); margin-top: 6px; padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere }
 .tool-log, .tool { margin-top: 6px; font-size: 12px }
 .tool-log > summary, .tool > summary { cursor: pointer; color: var(--mut); overflow-wrap: anywhere }
 .tool-log > .tool { margin-left: 12px }
@@ -147,7 +150,9 @@ body[data-read-only] :is(#new-conversation, #composer, #chat-metrics) { display:
 #composer { display: grid; gap: 6px; padding: 10px; border-top: 1px solid var(--line) }
 #composer textarea { width: 100%; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px }
 .composer-toolbar { display: flex; align-items: center; gap: 6px }
-#send { margin-left: auto }
+#send, #stop-generation { margin-left: auto }
+#stop-generation { font: inherit; padding: 5px 13px; border: 1px solid currentColor; border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; white-space: nowrap }
+#stop-generation:hover { background: var(--hover) }
 #send, #searchform button, #tag-form button { font: inherit; padding: 6px 14px; border: none; border-radius: 6px; background: var(--acc); color: var(--bg); cursor: pointer }
 #send:disabled { background: var(--selected); color: var(--mut); cursor: default }
 .composer-icon { display: grid; place-items: center; width: 31px; height: 31px; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--ink); font: inherit; font-size: 17px; line-height: 1; list-style: none; cursor: pointer }

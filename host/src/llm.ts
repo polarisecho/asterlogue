@@ -39,6 +39,7 @@ export type LlmErrorKind = 'request_error' | 'http_error' | 'missing_body' |
   'stream_read_error' | 'incomplete_stream' | 'upstream_error';
 
 export type LlmEvent =
+  | { type: 'reasoning'; text: string }
   | { type: 'delta'; text: string }
   | { type: 'tool_calls'; calls: { id: string; name: string; args: Record<string, unknown> }[] }
   | { type: 'usage'; usage: unknown }
@@ -53,6 +54,7 @@ export async function* streamChat(
   tools: ToolSpec[],
   signal: AbortSignal,
   includeUsage = false,
+  effort?: 'low'|'high',
 ): AsyncGenerator<LlmEvent> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (cfg.apiKey) headers.authorization = `Bearer ${cfg.apiKey}`;
@@ -63,6 +65,7 @@ export async function* streamChat(
       headers,
       signal,
       body: JSON.stringify({
+        ...(effort && /qwen4/i.test(cfg.model) ? {reasoning_effort:effort,chat_template_kwargs:{enable_thinking:true,reasoning_effort:effort}} : {}),
         model: cfg.model, messages:messages.map(wireMessage), stream: true, ...(tools.length ? { tools } : {}),
         ...(reportUsage ? { stream_options: { include_usage: true } } : {}),
       }),
@@ -130,9 +133,11 @@ export async function* streamChat(
       if (typeof timings?.predicted_per_second === 'number' && Number.isFinite(timings.predicted_per_second) && timings.predicted_per_second > 0) {
         yield { type: 'timing', decodedPerSecond: timings.predicted_per_second };
       }
-      const choices = json.choices as { delta?: { content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string | null }[] | undefined;
+      const choices = json.choices as { delta?: { reasoning_content?: string; reasoning?: string; content?: string; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string | null }[] | undefined;
       if (choices?.[0]?.finish_reason) yield { type: 'finish', reason: choices[0].finish_reason };
       const delta = choices?.[0]?.delta;
+      const reasoning = delta?.reasoning_content || delta?.reasoning;
+      if (typeof reasoning === 'string' && reasoning) yield { type: 'reasoning', text: reasoning };
       if (delta?.content) yield { type: 'delta', text: delta.content };
       for (const tc of delta?.tool_calls ?? []) {
         const index = tc.index ?? 0;
